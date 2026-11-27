@@ -165,6 +165,12 @@ Export and Import, on the Add-on's **Export / Import** tab, need a license key. 
 
 To learn whether people find Export and Import at all, the Add-on writes one short line to the same Apps Script execution log when you open the Export / Import tab, see its locked view, click **Get a license** or **How it works**, finish an Export or an Import, or activate a license. Each line holds only the event name and numbers or short codes (for example `export`, `locked`, `no_key`, or a count of blocks) — **never your document text, LaTeX, file name, license key, or email address.** Google attaches its own anonymous per-user key to every log line; we use it only to count how many different users reached each step. Nothing is sent outside Google's logging in the developer's own Google Cloud project, and the lines are kept under Google's default retention (currently 30 days).
 
+### 3e. Free Preview Record `[Add-on]` {#preview-record}
+
+Without a license key, Export and Import run as a free preview, and the Add-on keeps a small record to count those previews per document and per week. The record is kept in the Add-on's **user properties** for your Google account (the same place as the license data in §3c), never in the document, and it is never sent to us or to anyone else. It holds only a hash of each previewed document's identifier and the dates of its previews — **no document content, title or file name**.
+
+The hash is one-way (`SHA-256`, first 16 hexadecimal characters): it cannot be turned back into the document identifier, and it is used only to count previews.
+
 ---
 
 ## 4. How We Store Data `[Both]`

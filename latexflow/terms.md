@@ -48,7 +48,7 @@ We refund a purchase only when one of these facts is true and you email **suppor
 - you were charged twice or in error;
 - Export produces no `.tex` file, or Import writes nothing to the document, we reproduce this with the same document or file, and we cannot fix it within 7 days of your report.
 
-We do not refund because of the content of a file or document that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. Export and Import cannot be tried before buying; the [Export & Import page](/latexflow/export/) lists what they carry over and what they do not. Renewal payments of a subscription are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
+We do not refund because of the content of a file or document that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. Without a licence key, a free preview of Export or Import gives the full report and the first 30% of the document or file, so you can check the result on your own document before buying; the [Export & Import page](/latexflow/export/) lists what they carry over and what they do not. Renewal payments of a subscription are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
 
 Lemon Squeezy, as the payment processor, may also refund a purchase within 60 days of purchase at its own discretion. Refunds go back to the original payment method and can take up to 10 days to appear on your statement.
 
