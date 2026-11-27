@@ -55,7 +55,7 @@ Uploaded alone, `main.tex` still converts, but:
 
 ## 3. Drop it into the converter
 
-Open the [LaTeX to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=overleaf-project-zip-for-word) and drop the `.zip`. It finds the main file, the one with `\documentclass` and `\begin{document}`, and reads the rest from the archive. We never share your files or data externally without your consent.
+Open the [LaTeX to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=overleaf-project-zip-for-word) and drop the `.zip`. It finds the main file, the one with `\documentclass` and `\begin{document}`, and reads the rest from the archive.
 
 The full report and the first 3 pages of the Word file are free, so you can check the result on your own paper first.
 
