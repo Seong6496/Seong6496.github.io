@@ -5,7 +5,7 @@ permalink: /latexflow/privacy/
 description: How LaTeXFlow (Google Docs™ Add-on, Web app and .tex to Word converter) handles your data.
 ---
 
-*Last updated: 2026-12-01*
+*Last updated: 2026-12-02*
 
 > 📋 **Site-wide privacy** (cookies, advertising, third-party services on the blog and tool pages): [mathsystem.dev/blog/privacy/](/blog/privacy/). This page covers **only the LaTeXFlow tool itself** (Add-on permissions, Web app data processing).
 
@@ -23,7 +23,7 @@ Everything a Google Docs™ Add-on user — or a reviewer — needs, in one tabl
 |---|---|
 | **OAuth scopes** — four, and no others | `.../auth/documents.currentonly` — read and edit **only the document the Add-on is currently open in**; no access to your Drive or to any other file.<br>`.../auth/script.container.ui` — display the sidebar and the consent dialog inside Google Docs™.<br>`.../auth/script.external_request` — load the rendering libraries, and send opted-in training data to our collection endpoint.<br>`.../auth/userinfo.email` — derive the pseudonymous identifier below, and recognise the developer's own test accounts inside the script so their usage is not counted. The raw email is never transmitted or logged. |
 | **What is collected** | Only if you opt in, and only per equation you convert: that **one equation's LaTeX source**, its **rendered PNG**, the **delimiter type**, a **16-hex pseudonym**, a **server timestamp**, and the **`source` label `"addon"`**. Nothing else. See §3a. |
-| **Feature usage counts** | Short log lines when you open the Export / Import tab, see its locked view, click a license link, finish an Export or Import, or activate a license — event names, numbers and short codes only, never document text, LaTeX, file names, keys or email. Kept in Google's logging in the developer's own project. See [§3d](#usage-counts). |
+| **Feature usage counts** | Short log lines when you open the Export / Import tab, see its locked view, click a license link, finish an Export or Import, or activate a license, or reach a free-preview limit — event names, numbers and short codes only, never document text, LaTeX, file names, keys or email. Kept in Google's logging in the developer's own project. See [§3d](#usage-counts). |
 | **What is never collected** | Your Google account email address · the document identifier · your document's body, its other text, tables, images, file name, or metadata. See §4a. |
 | **Consent model** | **Explicit opt-in.** Nothing is collected unless you agree in the consent dialog. Collection is gated on a stored preference that **defaults to unset — taking no action means nothing is collected.** You may withdraw at any time (§5a). |
 | **Does declining cost you anything?** | **No. Every feature works fully without consenting.** Conversion, insertion, and reverting an image back to editable LaTeX all work identically — reverting reads the LaTeX from the image's own alt text inside your document, never from collected data. |
@@ -139,7 +139,7 @@ Two things you should know about that line:
 
 ### 3c. License Check for Export and Import `[Add-on]` {#license-check}
 
-Export and Import, on the Add-on's **Export / Import** tab, need a license key. The free features — Equation, Scan, Convert and Revert — make no license check. To check a key, the Add-on calls the **Lemon Squeezy License API** (`api.lemonsqueezy.com/v1/licenses/`). This is the only network call the license check makes, and it is made from Google's Apps Script servers, not from your browser.
+Export and Import, on the Add-on's **Export / Import** tab, need a license key for the full output; without one they run as a free preview ([§3e](#preview-record)). The free features — Equation, Scan, Convert and Revert — make no license check. To check a key, the Add-on calls the **Lemon Squeezy License API** (`api.lemonsqueezy.com/v1/licenses/`). This is the only network call the license check makes, and it is made from Google's Apps Script servers, not from your browser.
 
 **What is sent to Lemon Squeezy:**
 
@@ -163,13 +163,15 @@ Export and Import, on the Add-on's **Export / Import** tab, need a license key. 
 
 ### 3d. Feature Usage Counts `[Add-on]` {#usage-counts}
 
-To learn whether people find Export and Import at all, the Add-on writes one short line to the same Apps Script execution log when you open the Export / Import tab, see its locked view, click **Get a license** or **How it works**, finish an Export or an Import, or activate a license. Each line holds only the event name and numbers or short codes (for example `export`, `locked`, `no_key`, or a count of blocks) — **never your document text, LaTeX, file name, license key, or email address.** Google attaches its own anonymous per-user key to every log line; we use it only to count how many different users reached each step. Nothing is sent outside Google's logging in the developer's own Google Cloud project, and the lines are kept under Google's default retention (currently 30 days).
+To learn whether people find Export and Import at all, the Add-on writes one short line to the same Apps Script execution log when you open the Export / Import tab, see its locked view, click **Get a license** or **How it works**, finish an Export or an Import, or activate a license, or reach a free-preview limit. Each line holds only the event name and numbers or short codes (for example `export`, `locked`, `no_key`, or a count of blocks) — **never your document text, LaTeX, file name, license key, or email address.** Google attaches its own anonymous per-user key to every log line; we use it only to count how many different users reached each step. Nothing is sent outside Google's logging in the developer's own Google Cloud project, and the lines are kept under Google's default retention (currently 30 days).
 
 ### 3e. Free Preview Record `[Add-on]` {#preview-record}
 
 Without a license key, Export and Import run as a free preview, and the Add-on keeps a small record to count those previews per document and per week. The record is kept in the Add-on's **user properties** for your Google account (the same place as the license data in §3c), never in the document, and it is never sent to us or to anyone else. It holds only a hash of each previewed document's identifier and the dates of its previews — **no document content, title or file name**.
 
 The hash is one-way (`SHA-256`, first 16 hexadecimal characters): it cannot be turned back into the document identifier, and it is used only to count previews.
+
+While a free Export reads a long document in parts, the Add-on keeps the parts it has read in temporary storage of your own Google account (Apps Script cache) for at most 30 minutes, then they are deleted. They are never sent to us or shared with anyone.
 
 ---
 

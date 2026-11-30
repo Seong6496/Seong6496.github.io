@@ -5,7 +5,7 @@ permalink: /latexflow/terms/
 description: Terms of Service for the LaTeXFlow Google Docs™ Add-on, Web app and .tex to Word converter.
 ---
 
-*Last updated: 2026-11-17. Purchases made before 2026-11-17 keep the terms that were in force when they were bought.*
+*Last updated: 2026-12-02. Purchases made before 2026-12-02 keep the terms that were in force when they were bought.*
 
 By installing or using **LaTeXFlow** — the **Google Docs™ Add-on** ("the Add-on"), the **Web app** at `mathsystem.dev/latexflow/web/` ("the Web app") or the **.tex to Word converter** at `mathsystem.dev/latexflow/tex-to-docx/` ("the Converter") — you agree to these Terms of Service. Sections marked **(Add-on)** apply only to the Add-on; sections marked **(Web app)** apply only to the Web app; sections marked **(Converter)** apply only to the Converter; unmarked sections apply to all of them.
 
@@ -15,7 +15,7 @@ The Service is provided by Teolemma.
 
 ## 1. Description of Service (Add-on)
 
-The Add-on is a Google Workspace Add-on that converts LaTeX mathematical expressions into image format and inserts them into Google Docs™. Its core features — scanning, converting, inserting and reverting equations — are provided free of charge. Two features, **Export** (Google Docs™ → LaTeX) and **Import** (LaTeX → Google Docs™), are paid features that require a licence key; they are described in Section 1c.
+The Add-on is a Google Workspace Add-on that converts LaTeX mathematical expressions into image format and inserts them into Google Docs™. Its core features — scanning, converting, inserting and reverting equations — are provided free of charge. Two features, **Export** (Google Docs™ → LaTeX) and **Import** (LaTeX → Google Docs™), are paid features that require a licence key for the full output; without one, each runs as a free preview (Section 1c).
 
 ## 1b. Description of Service (Web app)
 
