@@ -46,7 +46,7 @@ Anything the converter doesn't recognise stays in the document in dark red, wher
 
 ## On papers it had never seen
 
-We froze the converter and ran it on 53 arXiv papers submitted in September 2012–2026, none of which we had used while building it. Each paper's own LaTeX output (its `.aux` file) was the answer key, and a common free converter ran at its default settings on the same sources.
+We froze the converter and ran it on 53 arXiv papers we had not used while building it. Each paper's own LaTeX output (its `.aux` file) was the answer key, and a common free converter ran at its default settings on the same sources.
 
 | On 53 unseen papers | LaTeXFlow | A common free converter |
 |---|---|---|
