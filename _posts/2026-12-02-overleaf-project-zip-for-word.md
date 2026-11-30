@@ -1,6 +1,6 @@
 ---
 title: "Download Your Overleaf Project as One .zip for Word"
-date: 2026-12-01 09:00:00 +0900
+date: 2026-12-02 09:00:00 +0900
 lang: en
 locale: en_US
 permalink: /blog/en/posts/overleaf-project-zip-for-word/
