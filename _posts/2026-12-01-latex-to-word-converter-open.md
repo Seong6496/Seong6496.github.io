@@ -56,7 +56,7 @@ We froze the converter and ran it on 53 arXiv papers we had not used while build
 | Citations that come through | **92.2%** | 8.2% |
 | Equations that are editable Word equations | **97.1%** | 90.1% |
 
-Every file opened in Word without a repair prompt, and updating all fields in Word changed none of the numbers.
+Every file opened in Word 2016 without a repair prompt and passed the Office Open XML schema check. Updating all fields in Word changed no equation or reference number.
 
 ![The same half page of arXiv:2009.00179 opened in Word, side by side. Left, a common free converter: the section and equation numbers and the citation are missing, and the text shows '[eqn:schur]' and raw LaTeX. Right, LaTeXFlow: sections 1 and 2, citation [1], equations (1) to (3) and the reference 'Eq. (1)'.](/assets/img/posts/2026-12-01-latex-to-word-converter-open/01-numbering.webp){: width="720" }
 _The same passage of arXiv:2009.00179 in Word 2016. Left: a common free converter. Right: LaTeXFlow._
