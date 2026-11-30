@@ -27,8 +27,8 @@ Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. Th
 
 ## What is new since the first build
 
-- **Figures in the Word file.** PNG and JPG figures are placed where they are in the source, at the width you gave them (`width=0.5\textwidth`, `scale=` …), and sub-figures sit side by side with their (a), (b) captions. On 80 arXiv projects with PNG or JPG figures, 581 figures went in and none went missing.
-- **Theses.** The title block keeps the class's fields as lines (Advisor, Supervisor, Degree, Department …), epigraphs come through as blocks, and `\listoffigures` and `\listoftables` become Word lists that fill when you update fields.
+- **Figures in the Word file.** PNG and JPG figures are placed where they are in the source, at the width you gave them (`width=0.5\textwidth`, `scale=` …), and sub-figures sit side by side with their (a), (b) captions. In 71 arXiv projects with PNG or JPG figures, all 582 went in.
+- **Theses.** The title block keeps the class's fields as lines (Advisor, Supervisor, Department …), epigraphs come through as blocks, and `\listoffigures` and `\listoftables` become Word lists that fill when you update fields.
 - **Your manuscript's layout.** Double or one-and-a-half spacing from `setspace` or `\linespread` is the Word file's spacing, and in a book or thesis class each chapter starts on a new page with "Chapter N" above its title, as in the PDF.
 - **Your own macros.** Plain definitions in the `.sty` or `.cls` files you upload with the paper are read, so commands like `\pd` or `\avg` from your own style file come out as maths, not red text.
 - **More of the paper's front and back.** Every author and affiliation (authblk, elsarticle, revtex, acmart and others), superscript citations when your style uses them, biblatex `\textcite` and `\parencite` with a `.bib`, and long tables with a header row that repeats on each page.
