@@ -17,7 +17,7 @@ In [the last post](/blog/en/posts/latex-to-word-document-coming/) we showed one 
 
 The fair question is: does that hold up beyond one hand-picked page? This post is the answer, in two parts — how the numbers are built, and how we check them.
 
-**[Get notified when it's ready →](https://mathsystem.dev/latexflow/web/?utm_source=blog&utm_medium=post&utm_campaign=tex2docx_waitlist#tex2docx-notify)**
+**[Convert your .tex to Word →](https://mathsystem.dev/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=how-equation-numbers-survive-latex-to-word)**
 
 ## 1. Word does not know what "equation (2.4)" is
 
@@ -90,6 +90,6 @@ One thing to keep in mind about these numbers: they are development numbers, mea
 
 The number keeps moving; the work on the long tail is going on as you read this. The next post shows the page itself: upload a `.tex`, read the report of anything that needs a look, and see the first pages of your Word document before you download it. That is coming later this month.
 
-If you want to know when you can try it, leave your email and we will let you know.
+The converter is live: the first three pages and the full report are free.
 
-**[Get notified when it's ready →](https://mathsystem.dev/latexflow/web/?utm_source=blog&utm_medium=post&utm_campaign=tex2docx_waitlist#tex2docx-notify)**
+**[Convert your .tex to Word →](https://mathsystem.dev/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=how-equation-numbers-survive-latex-to-word)**
