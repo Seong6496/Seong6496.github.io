@@ -6,18 +6,18 @@
  *   src/LicenseLS.gs  26ec871c7e3f
  *   src/ExportSelfTestData.gs  6df6b6bd8a87
  *   src/ImportText.gs  f13da45be21b
- *   src/ImportParse.gs  2d78ebc4beaf
+ *   src/ImportParse.gs  3ee8b501a46f
  *   src/ImportPlan.gs  eea67b47952e
  *   src/ExportTree.gs  6e234eb3411f
  *   src/LfxPath.gs  d5a9b319afe6
  *   engine/omml/src/omml-engine.js  258673e6e458
- *   engine/docx/src/docx-writer.js  09e821cc4f81
- *   engine/docx/src/tex2docx-core.js  44be8b323109
+ *   engine/docx/src/docx-writer.js  ec6a2a23338e
+ *   engine/docx/src/tex2docx-core.js  08547e60c0fa
  *   engine/docx/src/zip.js  e32c65171933
- *   engine/docx/src/bib.js  f83b5b7464af
+ *   engine/docx/src/bib.js  daa8f7cb4d19
  *   engine/docx/src/license-web.js  d770843c9e0a
- *   engine/docx/src/archive.js  92c175bf71d1
- *   engine/docx/src/tex2docx.js  8e97cd7f555b
+ *   engine/docx/src/archive.js  e7b5fd5c9b5a
+ *   engine/docx/src/tex2docx.js  41fe7bece359
  */
 var Tex2Docx = (function () {
 var module = undefined, exports = undefined, define = undefined, self = undefined;
@@ -4166,7 +4166,8 @@ const _IP_DOCX_REGISTERS = {};
  'lastskip unitlength jot mathsurround emergencystretch hfuzz vfuzz hsize vsize hangindent hangafter ' +
  'finalhyphendemerits clubpenalty widowpenalty hyphenpenalty exhyphenpenalty interlinepenalty displaywidowpenalty brokenpenalty ' +
  'predisplaypenalty postdisplaypenalty interfootnotelinepenalty tolerance pretolerance hbadness vbadness doublehyphendemerits adjdemerits ' +
- 'linepenalty floatsep textfloatsep intextsep dblfloatsep dbltextfloatsep footnotesep').split(' ').forEach(function (n) { _IP_DOCX_REGISTERS[n] = 1; });
+ 'linepenalty floatsep textfloatsep intextsep dblfloatsep dbltextfloatsep footnotesep ' +
+ 'epigraphwidth epigraphrule epitextskip episourceskip beforeepigraphskip afterepigraphskip').split(' ').forEach(function (n) { _IP_DOCX_REGISTERS[n] = 1; });
 /**
  * R237 docx mode: the value after a register / \hskip / \kern: `= 0pt`, `0.1em`, `3truepc`, `-10000`, `.5\textwidth`, `\labelsep`,
  * `1em plus 2pt minus 1fil` → index after it (nothing read when no value follows; a command is a value only when it is a register).
@@ -4286,7 +4287,11 @@ const _IP_ATTRS = ['b', 'i', 'u', 'strike', 'sup', 'sub', 'href', 'mono', 'color
 function importParseTex(tex, opts) {
   let src = String(tex == null ? '' : tex).replace(/\r\n?/g, '\n');
   // R222 docx mode (review): the writer's private marker characters cannot come from the user's text
-  if (opts && opts.docx) src = src.replace(/[\uE010-\uE013\x1f]/g, '');
+  if (opts && opts.docx) src = src.replace(/[\uE010-\uE014\x1f]/g, '');
+  _ipOptWindow = opts && opts.docx ? 20000 : Infinity;     // R260j: see _ipReadOptional
+  // R260i docx mode: a `%` TeX reads literally (\url \path \nolinkurl \href's target, \verb \Verb \lstinline \mintinline)
+  // becomes U+E014 for the whole parse — every comment scanner passes it — and `%` again in the result
+  if (opts && opts.docx && src.indexOf('%') >= 0) src = _ipDocxProtectPercent(src);
   // R232 docx mode: the cases package's numcases / subnumcases ({LHS} then rows `value & condition`) \u2192 an equation
   // holding LHS and a cases block. Unnumbered when every row has \nonumber (2001.00134: 21 environments, 71 of 72
   // rows); otherwise one number. Rewritten in place without adding or removing line breaks (source lines stay).
@@ -4325,10 +4330,27 @@ function importParseTex(tex, opts) {
   // R209 docx mode (web .tex → .docx, opt-in): labels, theorem counters, ref/cite commands, bibliography items and
   // captions are kept as markers for the docx writer. Without opts.docx the result is unchanged (the add-on path).
   if (opts && opts.docx) {
-    ctx.docx = { thm: {}, counters: {} };
+    ctx.docx = { thm: Object.create(null), counters: Object.create(null) };   // R260b: keyed by the user's names
+    ctx.docx.pageCmds = opts.pageCmds || null;     // R260l: commands an uploaded .cls / .sty defines as a page (→ file name)
     // user counters: \the<name> of these becomes a number marker (R210, 2501.01315's \refstepcounter{propo} … \thepropo)
     const nc = /\\newcounter\s*\{([^}]+)\}/g; let m;
     while ((m = nc.exec(src))) ctx.docx.counters[m[1].trim()] = true;
+    // R260 D-2: the front matter is collected — every \author, \affil / \affiliation, \ead — and written at \maketitle
+    // (_ipDocxFrontLines). elsarticle's \cortext[k] / \fntext[k] are found here, so \corref{k} / \fnref{k} in an author
+    // places the note at the author's name.
+    const liveSrc = src.replace(/(^|[^\\])%[^\n]*/g, function (x, a) { return a + ' '.repeat(x.length - a.length); });
+    // \author adds an author only where the class or package says so (authblk, revtex, AMS, elsarticle, imsart, acmart,
+    // aastex, achemso, pnas, sn-jnl …); in article / report / book the last \author wins, as in LaTeX (1901.00491 has a
+    // stray \author{Authors} before the real one)
+    const dcls = (/\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*([^}\s]+)\s*\}/.exec(liveSrc) || [])[1] || '';
+    ctx.lwStack = [];                                   // R260 item 7: the \linewidth of the enclosing subfigure / minipage
+    ctx.front = { authors: [], affils: [], emails: [], notes: {}, at: -1,
+      els: /^(elsarticle|cas-sc|cas-dc)$/.test(dcls),    // older elsarticle: \address[a]{…} = affiliation
+      // (a paper that redefines \author itself — amsart internals copied into 2006.00657 — keeps the last-wins rule)
+      many: !/\\(?:(?:re|provide)?newcommand\*?\s*\{?\s*|[gex]?def\s*)\\author(?![A-Za-z@])/.test(liveSrc) && (/\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bauthblk\b/.test(liveSrc) ||
+        /^(revtex\d*(-\d)?|aps|aip|ams(art|proc|book)|proc-l|elsarticle|cas-sc|cas-dc|imsart|arximspdf|acmart|aastex\d*|achemso|pnas-new|pnas|sn-jnl|quantumarticle|iopart)$/i.test(dcls)) };
+    const nr = /\\(cortext|fntext)\s*\[([^\]]*)\]\s*(?=\{)/g;
+    while ((m = nr.exec(liveSrc))) { const g = _ipReadGroup(src, nr.lastIndex, src.length); if (g) ctx.front.notes[m[1] + ':' + m[2].trim()] = { g: g, used: false }; }
     // R222: algorithm2e bodies (_ipDocxAlgo2e) — package options and the user's keywords (\SetKwFor{Name}{for}{do}{end} …)
     const clean = src.replace(/(^|[^\\])%[^\n]*/g, '$1');
     const a2 = /\\usepackage\s*(?:\[([^\]]*)\])?\s*\{[^}]*\balgorithm2e\b[^}]*\}/.exec(clean);
@@ -4373,8 +4395,85 @@ function importParseTex(tex, opts) {
   const body = ctx.src;                              // _ipExpandEnvMacros may have rewritten it
   while (bodyStart < bodyEnd && /\s/.test(body[bodyStart])) bodyStart++;
   while (bodyEnd > bodyStart && /\s/.test(body[bodyEnd - 1])) bodyEnd--;
+  if (ctx.docx) ctx.docxTopEnd = bodyEnd;           // R260q: a spacing command counts at the document's own level only
   _ipParseBlocks(ctx, ctx.blocks, bodyStart, bodyEnd, { nesting: 0, align: null });
-  return _ipFinish(ctx);
+  return ctx.docx ? _ipDocxRestorePercent(_ipFinish(ctx)) : _ipFinish(ctx);
+}
+
+/**
+ * R260i docx mode: `\url{http://a.com/x%20y}` in running text was cut at the `%` (read as a comment: "x%20y} end", the
+ * rest of the line lost). Inside the arguments TeX reads verbatim — the same set as R260h's kept-source scanner
+ * (`_ipDocxKeptSource`) — each `%` becomes U+E014 (one character for one: offsets and lines stay). Real comments are
+ * skipped whole (a commented-out \url stays a comment); verbatim-like environments are left as they are.
+ */
+function _ipDocxProtectPercent(src) {
+  const n = src.length;
+  let out = '', last = 0, i = 0;
+  const groupEnd = function (k) {            // s[k] === '{' → after its matching '}' within 4000 characters, or -1
+    let d = 0;
+    for (let q = k; q < n && q < k + 4000; q++) { if (src[q] === '{') d++; else if (src[q] === '}' && --d === 0) return q + 1; }
+    return -1;
+  };
+  // R260j: `ch` in src[from …] within `lim` characters (and before the line ends with `line`), or -1 — bounded, so a repeated
+  // `\lstinline[` with no `]` (or `\verb|` with no closing `|`) does not rescan to the end each time (260 KB: 5 s)
+  const findIn = function (ch, from, lim, line) {
+    for (let q = from; q < n && q < from + lim; q++) { if (src[q] === ch) return q; if (line && src[q] === '\n') return -1; }
+    return -1;
+  };
+  // an escaped `\%` stays as written (the URL reader turns it into % itself: 2301.01515 `10.1177\%2F\u2026`); `\\%` is a % after a `\\`
+  const mark = function (a, b) {
+    const t = src.slice(a, b); if (t.indexOf('%') < 0) return;
+    out += src.slice(last, a) + t.replace(/(\\*)%/g, function (m, bs) { return bs.length % 2 ? m : bs + '\uE014'; }); last = b;
+  };
+  while (i < n) {
+    const c = src[i];
+    if (c === '%') { const e = src.indexOf('\n', i); i = e < 0 ? n : e; continue; }
+    if (c !== '\\') { i++; continue; }
+    let j = i + 1;
+    while (j < n && /[A-Za-z]/.test(src[j])) j++;
+    if (j === i + 1) { i += 2; continue; }
+    const name = src.slice(i + 1, j);
+    let k = j;
+    if (name === 'begin') {
+      const m = /^\s*\{([A-Za-z@]+\*?)\}/.exec(src.slice(j, j + 60));
+      if (m && _ipHas(_IP_DOCX_VERB_ENVS, m[1])) { const close = '\\end{' + m[1] + '}', e = src.indexOf(close, j); i = e < 0 ? n : e + close.length; continue; }
+    } else if (_ipHas(_IP_DOCX_VERB_CMDS, name)) {
+      if (src[k] === '*') k++;
+      while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
+      if (src[k] === '[') { const e = findIn(']', k + 1, 400); if (e > 0) k = e + 1; }
+      if (name === 'mintinline' && src[k] === '{') { const e = groupEnd(k); if (e < 0) { i = j; continue; } k = e; }
+      if (src[k] === '{') { const e = groupEnd(k); if (e > 0) { mark(k, e); i = e; continue; } }
+      else if (k < n && !/[\sA-Za-z]/.test(src[k])) {
+        const e = findIn(src[k], k + 1, 4000, true);                             // \verb ends on its line
+        if (e > 0) { mark(k, e + 1); i = e + 1; continue; }
+      }
+    } else if (_ipHas(_IP_DOCX_URL_CMDS, name)) {
+      while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
+      if (src[k] === '{') { const e = groupEnd(k); if (e > 0) { mark(k, e); i = e; continue; } }
+    }
+    i = j;
+  }
+  return out + src.slice(last);
+}
+
+/**
+ * R260i: U+E014 back to `%` in every string of the parse result.
+ * R260j: in math source (`latex`) it comes back as `\%` — the math engine reads `%` as a comment ($\text{\url{x%y}}$ lost the
+ * URL) and its `\url` / `\href` reader turns `\%` into `%` itself.
+ */
+function _ipDocxRestorePercent(res) {
+  const seen = new Set();
+  (function walk(x) {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    for (const key in x) {
+      if (!Object.prototype.hasOwnProperty.call(x, key)) continue;
+      const v = x[key];
+      if (typeof v === 'string') { if (v.indexOf('\uE014') >= 0) x[key] = v.replace(/\uE014/g, key === 'latex' ? '\\%' : '%'); }
+      else if (v && typeof v === 'object') walk(v);
+    }
+  })(res);
+  return res;
 }
 
 /**
@@ -4532,6 +4631,42 @@ function _ipGroupEnd(src, i, end) {
   return end;
 }
 
+/**
+ * R260h: the group at src[i] (after spaces) closes before `end` — an unclosed one runs to `end` in _ipGroupEnd.
+ * R260i (re-review): one brace-matching table per source (same tokens: `\x` skipped, `%` to the line end), so many unclosed
+ * `\blfootnote{` do not each rescan to the end of the document (280 KB: 5.6 s).
+ */
+let _ipBraceTable = { src: null, close: null };
+function _ipGroupCloses(src, i, end) {
+  let k = i;
+  while (k < end && (src[k] === ' ' || src[k] === '\t')) k++;
+  if (src[k] !== '{') return false;
+  if (_ipBraceTable.src !== src) {
+    const close = new Map(), stack = [];              // '{' offset → its '}' offset, or -1 when it never closes
+    for (let q = 0; q < src.length; q++) {
+      const ch = src[q];
+      if (ch === '\\') { q++; continue; }
+      if (ch === '%') { while (q < src.length && src[q] !== '\n') q++; continue; }
+      if (ch === '{') stack.push(q);
+      else if (ch === '}' && stack.length) close.set(stack.pop(), q);
+    }
+    for (let q = 0; q < stack.length; q++) close.set(stack[q], -1);
+    _ipBraceTable = { src: src, close: close };
+  }
+  const c = _ipBraceTable.close.get(k);
+  if (c !== undefined) return c >= 0 && c < end;
+  // a brace the table could not see (inside what reads as a comment from the start of the source): scan as before
+  let depth = 0;
+  for (; k < end; k++) {
+    const ch = src[k];
+    if (ch === '\\') { k++; continue; }
+    if (ch === '%') { while (k < end && src[k] !== '\n') k++; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return true;
+  }
+  return false;
+}
+
 /** True when the group at src[i] is 72 or 73 — the two \ding numbers Export v15 writes (★ ☆). */
 function _ipDingOurs(src, i, end) {
   const g = _ipReadGroup(src, i, end);
@@ -4548,20 +4683,101 @@ function _ipReadGroup(src, i, end) {
 }
 
 /** Reads `[…]` at src[i] (after optional spaces) → { body, start, end } or null. Brace groups inside are respected. */
+/**
+ * R260j docx mode: the `]` is looked for within a window — a `[` that never closes (`\lstinline[` repeated, 260 KB in one
+ * paragraph: 3.7 s) no longer rescans to the paragraph end each time. Add-on path: unbounded as before.
+ * R260k: the window is 20,000 characters (4000 cut a 5000-character theorem title), and it stays linear: past the first
+ * 256 characters the answer comes from one bracket table per source (_ipOptTableFor) instead of a rescan.
+ */
+let _ipOptWindow = Infinity;
 function _ipReadOptional(src, i, end) {
   let k = i;
   while (k < end && (src[k] === ' ' || src[k] === '\t')) k++;
   if (k >= end || src[k] !== '[') return null;
   let depth = 0;
-  for (let m = k + 1; m < end; m++) {
-    const ch = src[m];
-    if (ch === '\\') { m++; continue; }
-    if (ch === '{') depth++;
-    else if (ch === '}') depth--;
-    else if (ch === ']' && depth === 0) return { body: src.slice(k + 1, m), start: k, end: m + 1 };
-    if (ch === '\n' && src[m + 1] === '\n') break;      // an optional argument never spans a paragraph
+  const lim = Math.min(end, k + _ipOptWindow);
+  const quick = _ipOptWindow === Infinity ? lim : Math.min(lim, k + 256);
+  let m = k + 1;
+  for (let pass = 0; pass < 2; pass++) {
+    for (; m < (pass ? lim : quick); m++) {
+      const ch = src[m];
+      if (ch === '\\') { m++; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      else if (ch === ']' && depth === 0) return { body: src.slice(k + 1, m), start: k, end: m + 1 };
+      if (ch === '\n' && src[m + 1] === '\n') return null;      // an optional argument never spans a paragraph
+    }
+    if (m >= lim) return null;
+    if (pass === 0) {                                    // docx, a long one: the table (same tokens, so the same answer)
+      const t = _ipOptTableFor(src), c = t.close.get(k);
+      if (c === undefined) continue;                     // a `[` the table did not see as a token (after a `\`): scan on
+      if (c < 0 || c >= lim) return null;
+      const q = _ipOptNextBreak(t.breaks, k);
+      return q < c ? null : { body: src.slice(k + 1, c), start: k, end: c + 1 };
+    }
   }
   return null;
+}
+
+/**
+ * R260k: per source, every `[` token → the first `]` token after it at the same brace depth (or -1), and the paragraph
+ * breaks (`\n\n` tokens) in order — the tokens _ipReadOptional reads (`\x` skipped, `{` `}` counted, `%` not special).
+ */
+let _ipOptTable = { src: null, close: null, breaks: null };
+function _ipOptTableFor(src) {
+  if (_ipOptTable.src === src) return _ipOptTable;
+  const n = src.length, opens = [], closes = [], breaks = [];
+  let depth = 0;
+  for (let q = 0; q < n; q++) {
+    const ch = src[q];
+    if (ch === '\\') { q++; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    else if (ch === '[') opens.push(q, depth);
+    else if (ch === ']') closes.push(q, depth);
+    else if (ch === '\n' && src[q + 1] === '\n') breaks.push(q);
+  }
+  const close = new Map(), nextAt = new Map();
+  let c = closes.length - 2;
+  for (let o = opens.length - 2; o >= 0; o -= 2) {       // right to left: the nearest `]` per depth after each `[`
+    for (; c >= 0 && closes[c] > opens[o]; c -= 2) nextAt.set(closes[c + 1], closes[c]);
+    const e = nextAt.get(opens[o + 1]);
+    close.set(opens[o], e === undefined ? -1 : e);
+  }
+  _ipOptTable = { src: src, close: close, breaks: breaks };
+  return _ipOptTable;
+}
+/** The first paragraph break after k (binary search), or Infinity. */
+function _ipOptNextBreak(breaks, k) {
+  let lo = 0, hi = breaks.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] > k) hi = mid; else lo = mid + 1; }
+  return lo < breaks.length ? breaks[lo] : Infinity;
+}
+
+/**
+ * R260b docx mode: a width written against \linewidth inside an environment that set the line width → the same width
+ * against that environment's own unit ("0.5\linewidth" in "0.4\textwidth" → "0.2\textwidth", in "6cm" → "3cm").
+ */
+function _ipDocxNestLw(spec, parent) {
+  const m = /^([\d.]*)\s*\\linewidth(?![A-Za-z])\s*$/.exec(spec);
+  const p = parent && /^([\d.]*)\s*(\\(?:textwidth|columnwidth|hsize)|cm|mm|in|pt|bp)\s*$/.exec(parent);
+  if (!m || !p) return spec;
+  const f = m[1] === '' ? 1 : parseFloat(m[1]), pf = p[1] === '' ? 1 : parseFloat(p[1]);
+  return f > 0 && pf > 0 ? String(+(f * pf).toFixed(6)) + p[2] : spec;
+}
+/** R260 docx mode: \includegraphics[…]⏎{file} — the file argument on the next line (1801.00384, 2406.00245) is read too. */
+function _ipGraphicsEnd(ctx, src, i, end) {
+  let k = _ipSkipArgs(src, i, end, 2);
+  if (ctx.docx && src[k - 1] !== '}') {
+    let q = k;   // blanks, line ends and whole comment lines (not a blank line: that ends the paragraph)
+    for (;;) {
+      if (q < end && src[q] === '%') { while (q < end && src[q] !== '\n') q++; continue; }
+      if (q < end && /[ \t\r\n]/.test(src[q]) && !(src[q] === '\n' && /^\n[ \t]*\n/.test(src.slice(q, q + 40)))) { q++; continue; }
+      break;
+    }
+    const g = _ipReadGroup(src, q, end); if (g) k = g.end;
+  }
+  return k;
 }
 
 /** Skips any sequence of `[…]` / `{…}` arguments following position i (at most `max`). */
@@ -4876,8 +5092,33 @@ function _ipHandleSharedCommand(ctx, cw, i, end) {
     const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 });
     if (w === 'title') ctx.title = { runs: runs, line: _ipLine(ctx, i) };
     else ctx[w] = runs;
+    // R260 D-2: every \author is kept (authblk / elsarticle / revtex give one per author; the last one used to win)
+    if (w === 'author' && ctx.front && !ctx.madeTitle) {
+      if (!ctx.front.many) ctx.front.authors.length = 0;
+      ctx.front.authors.push({ mark: o ? o.body.trim() : '', runs: runs });
+    }
     return g.end;
   }
+  // R260l docx mode: \advisor{…} and its siblings — a line of the title block (the class's own title page is not made)
+  if (_ipDocxThesisMeta(ctx, w, cw.next, end)) {
+    let k = cw.next;
+    const o = _ipReadOptional(src, k, end); if (o) k = o.end;
+    const g = _ipReadGroup(src, k, end);
+    if (g && g.body.trim()) {
+      // R260l F5: \prevdegrees{B.S. … \\ S.M. …} keeps its line breaks (paragraph mode; a heading would join them)
+      let runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: _IP_DOCX_THESIS_META[w] === '-' ? 'para' : 'heading', depth: 0 }), q = g.end;
+      // mitthesis \supervisor{Isaac L. Chuang}{Professor of Physics}: a second argument on the same line is the title
+      const g2 = /^[ \t]*\{/.test(src.slice(q, q + 20)) ? _ipReadGroup(src, q, end) : null;
+      // (R260l F5b: kept apart — mitthesis prints name and title as two lines of a right-aligned block)
+      let runs2 = null;
+      if (g2 && g2.body.trim()) { runs2 = _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'heading', depth: 0 }); q = g2.end; }
+      (ctx.thesisMeta = ctx.thesisMeta || []).push({ cmd: w, runs: runs, runs2: runs2 });
+      ctx.warn('thesis_meta', { cmd: w }, _ipLine(ctx, i));
+      return q;
+    }
+  }
+  { const q = _ipDocxLengthCmd(ctx, w, src, cw.next, end); if (q >= 0) return q; }
+  if (ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, cw.next, end); if (fc >= 0) return fc; }
   if (_IP_MACRO_CMDS[w]) return _ipDefineMacro(ctx, cw, i, end);
   // a user's own name for a definer — `\newcommand{\nc}{\newcommand}` or `\let\nc\newcommand` (R70 #3, 2201.00085)
   if (_ipHas(ctx.macroDefiners, w)) return _ipDefineMacro(ctx, { word: ctx.macroDefiners[w], next: cw.next, starred: cw.starred, wordEnd: cw.wordEnd }, i, end);
@@ -5742,6 +5983,8 @@ function _ipParseBlocks(ctx, out, start, end, o) {
         } else if (ctx.docx && w === 'appendix') {
           pushBlock({ t: 'docxmark', docx: { appendix: true } });
           i = cw.next; continue;
+        } else if (ctx.front && (ctx.front.at = _ipDocxFrontCollect(ctx, w, src, cw.next, end)) >= 0) {
+          i = ctx.front.at; continue;                              // R260 D-2: an affiliation / e-mail of the front matter
         } else if (ctx.docx && _IP_DOCX_FRONT_CMDS[w] !== undefined) {
           // R210 docx mode: amsart / revtex front-matter commands — addresses and running heads print nothing in the body;
           // \keywords{…} / \subjclass[2010]{…} become one labelled line
@@ -5761,6 +6004,57 @@ function _ipParseBlocks(ctx, out, start, end, o) {
         } else if (ctx.docx && w === 'tableofcontents') {
           pushBlock({ t: 'docxmark', docx: { toc: true } });
           i = cw.next; continue;
+        } else if (ctx.docx && (w === 'listoffigures' || w === 'listoftables' || (w === 'listof' && _ipGroupCloses(src, cw.next, end)))) {
+          // R260l: a list of figures / tables — a Word table-of-figures field under LaTeX's heading (\listfigurename …);
+          // float's \listof{type}{Title} too (the core leaves a float type it cannot list as written)
+          let k = cw.next, type = w === 'listoftables' ? 'table' : 'figure', title = null;
+          if (w === 'listof') {
+            const g1 = _ipReadGroup(src, k, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
+            if (!g2) { i = cw.next; continue; }
+            type = g1.body.trim(); k = g2.end;
+            const tr = _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'heading', depth: 0 });
+            title = tr;
+          } else title = [{ t: 'txt', s: w === 'listoftables' ? _ipDocxNameMacro(ctx, 'listtablename', 'List of Tables') : _ipDocxNameMacro(ctx, 'listfigurename', 'List of Figures') }];
+          pushBlock({ t: 'docxmark', docx: { lof: type, title: title, raw: src.slice(i, k).replace(/\s+/g, ' '), line: _ipLine(ctx, i) } });
+          i = k; continue;
+        } else if (ctx.docx && _ipHas(_IP_DOCX_PATCH_CMDS, w) && _ipDocxPatchEnd(ctx, w, src, cw.next, end) >= 0) {
+          // R260l: \appto\listoffigures{…} (2601.05515) patches a command — no output, and not a call of it
+          i = _ipDocxPatchEnd(ctx, w, src, cw.next, end); continue;
+        } else if (ctx.docx && w === 'Tree' && /^\s*\[/.test(src.slice(cw.next, cw.next + 40))) {
+          // R260n: qtree's \Tree [.S [.NP …] …] — a drawing: the placeholder box, not its source
+          let q = src.indexOf('[', cw.next), d = 0;
+          for (; q < end; q++) { const c = src[q]; if (c === '\\') { q++; continue; } if (c === '[') d++; else if (c === ']' && --d === 0) { q++; break; } }
+          if (d === 0) {
+            ctx.warn('unknown_environment', { env: 'qtree' }, _ipLine(ctx, i)); ctx.stats.unknownEnvironments++;
+            pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: IMPORT_DRAWING_PLACEHOLDER.replace('{env}', 'qtree'), b: true }], docx: { drawing: 'qtree' } });
+            i = q; continue;
+          }
+          i = cw.next; continue;
+        } else if (ctx.docx && w === 'epigraph' && _ipGroupCloses(src, cw.next, end)) {
+          // R260l: epigraph.sty — the quotation in a block of \epigraphwidth at the right, a rule under it, the source
+          // right-aligned below (the package's defaults: width 0.4\textwidth, rule 0.4pt; \setlength changes them)
+          // the source may follow one line break or comment lines, as TeX reads an argument (2501.00718) — not a blank line
+          const g1 = _ipReadGroup(src, cw.next, end);
+          const gap = /^[ \t]*(?:%[^\n]*)?(?:\n[ \t]*(?:%[^\n]*\n[ \t]*)*)?(?=\{)/.exec(src.slice(g1.end, g1.end + 400));
+          const p2 = gap ? g1.end + gap[0].length : g1.end;
+          const g2 = _ipGroupCloses(src, p2, end) ? _ipReadGroup(src, p2, end) : null;
+          const ep = ctx.docx.epi || (ctx.docx.epi = { w: { f: 0.4 }, rule: 0.4 });
+          const tr = _ipParseInline(ctx, g1.bodyStart, g1.bodyEnd, { mode: 'para', depth: 0 });
+          const sr = g2 ? _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'para', depth: 0 }) : [];
+          pushBlock({ t: 'para', align: null, runs: tr, docx: { epigraph: 'text', w: ep.w, rule: ep.rule } });
+          if (!_ipRunsEmpty(sr)) pushBlock({ t: 'para', align: 'right', runs: sr, docx: { epigraph: 'source', w: ep.w } });
+          i = g2 ? g2.end : g1.end; continue;
+        } else if (ctx.docx && _ipDocxSpacingCmd(src, w, cw.next, end)) {
+          // R260q: \doublespacing / \setstretch{1.5} / \linespread{2} / \renewcommand{\baselinestretch}{1.3} in the body —
+          // the line spacing from here on (the writer spaces the body text, as setspace does)
+          // inside an environment (an algorithm float's \setstretch{1.5}, 2001.03780) it ends with it: nothing to carry
+          const sp = _ipDocxSpacingCmd(src, w, cw.next, end);
+          if (src === ctx.src && end === ctx.docxTopEnd) pushBlock({ t: 'docxmark', docx: { spacing: 'set', v: sp.v, kind: sp.kind } });
+          i = sp.end; continue;
+        } else if ((src === ctx.src && _ipDocxThesisMeta(ctx, w, cw.next, end)) || (ctx.docx && /^(setlength|addtolength|settowidth|settoheight|settodepth)$/.test(w) && _ipDocxLengthCmd(ctx, w, src, cw.next, end) >= 0)) {
+          // R260l: \advisor{…} (title block) / \setlength\name{…} (an assignment, no output) — read by the shared reader
+          const next = _ipHandleSharedCommand(ctx, cw, i, end);
+          i = next >= 0 ? next : cw.next; continue;
         } else if (ctx.docx && _IP_DOCX_COUNTER_CMDS[w] !== undefined) {
           // R209 docx mode: \setcounter{equation}{0}, \numberwithin, \mainmatter … keep their place for the writer's counters
           let k = cw.next; const a = [];
@@ -5791,7 +6085,7 @@ function _ipParseBlocks(ctx, out, start, end, o) {
           if (_ipRestOfLineBlank(src, k, end)) { pushBlock({ t: 'hrule' }); i = k; continue; }
           // an inline rule (strut) → fall through to the paragraph path
         } else if (w === 'includegraphics') {
-          const k = _ipSkipArgs(src, cw.next, end, 2);
+          const k = _ipGraphicsEnd(ctx, src, cw.next, end);
           _ipGraphicsPlaceholder(ctx, pushBlock, i, k);
           i = k; continue;
         } else if (w === 'fbox' || w === 'framebox') {
@@ -6253,17 +6547,109 @@ function _ipDocxKeyMacro(ctx, s) {
  * stays (2201.00104 `\label{cor:  AA 86}` is "cor: AA 86", 2110.05172 `\label{ joint-decoder objectives }` keeps both). */
 function _ipDocxKey(s) { return String(s).replace(/\s+/g, ' '); }
 /** R210 docx mode: front-matter commands — value = the line's label ('' = prints nothing in the body). */
-const _IP_DOCX_FRONT_CMDS = { address: '', curraddr: '', email: '', urladdr: '', markboth: '', markright: '', dedicatory: '', translator: '',
+const _IP_DOCX_FRONT_CMDS = { address: '', curraddr: '', email: '', urladdr: '', markboth: '', markright: '', dedicatory: '', translator: '', preprint: '' /* R260: revtex report number (top right) */,
   affiliation: '*', affil: '*', institute: '*', altaffiliation: '*', homepage: '', pacs: 'PACS', keywords: 'Keywords', subjclass: 'Mathematics Subject Classification' };
+/** R260l docx mode: thesis-class title-page fields (\advisor{…} in yalephd / harvard / mitthesis …) — label of the line
+ * under the authors. \degreemonth / \degreeyear ('') are one date line ("May 2017") when there is no \date. */
+const _IP_DOCX_THESIS_META = { advisor: 'Advisor', supervisor: 'Supervisor', degree: 'Degree', department: 'Department',
+  university: 'University', school: 'School', field: 'Field', program: 'Program', degreemonth: '', degreeyear: '',
+  // R260l F5 (user 11-27): mitthesis — no label, where the class prints them: previous degrees under the author,
+  // the thesis date under the department (the class's Author signature block); \\ breaks kept
+  prevdegrees: '-', thesisdate: '-',
+  chairman: '-' };   // R260l F5b: mitthesis \chairman{name}{title} — "name, title" like the supervisor lines, no label
+/** R260l: a thesis field — not after \maketitle (the class has \let it \relax), not a name the author defined
+ * (gensymb's \degree is a symbol: only `\degree{…}` with text is the field). */
+function _ipDocxThesisMeta(ctx, w, k, end) {
+  if (!ctx.docx || !_ipHas(_IP_DOCX_THESIS_META, w) || ctx.madeTitle || _ipHas(ctx.macros.zero, w) || _ipHas(ctx.macros.args, w)) return false;
+  const o = _ipReadOptional(ctx.src, k, end), g = _ipReadGroup(ctx.src, o ? o.end : k, end);
+  return !!g && !!g.body.trim();
+}
+/** R260l: a printed name LaTeX keeps in a macro (\listfigurename …) — the author's \renewcommand, else LaTeX's default. */
+function _ipDocxNameMacro(ctx, name, dflt) {
+  const m = _ipHas(ctx.macros.zero, name) ? String(ctx.macros.zero[name]) : '';
+  const s = m.replace(/\\[A-Za-z@]+\*?\s*/g, '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+  return s || dflt;
+}
+/** R260l: a length as the epigraph package reads it — 0.42\textwidth → { f: 0.42 }, 8cm → { tw: 4535 } (twips), else null. */
+function _ipDocxLength(s) {
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)?)\s*(?:\\(textwidth|linewidth|columnwidth|hsize)|(pt|bp|in|cm|mm|pc|em|ex))\s*$/.exec(String(s));
+  if (!m) return null;
+  const v = m[1] === '' || m[1] === '+' ? 1 : parseFloat(m[1]);
+  if (isNaN(v)) return null;
+  if (m[2]) return { f: v };
+  const tw = { pt: 20, bp: 20.075, in: 1440, cm: 566.93, mm: 56.693, pc: 240, em: 220, ex: 100 }[m[3]];
+  return { tw: Math.round(v * tw) };
+}
+/**
+ * R260l docx mode: \setlength / \addtolength / \settowidth with the length written without braces (`\setlength\epigraphwidth{0.42\textwidth}`,
+ * 1801.00835: the reader skipped one group and printed "\epigraphwidth{0.42\textwidth}") — the whole assignment, no output.
+ * \setlength of the epigraph width / rule is kept for the next \epigraph. Returns the index after it, or -1.
+ */
+function _ipDocxLengthCmd(ctx, w, src, k, end) {
+  if (!ctx.docx || !/^(setlength|addtolength|settowidth|settoheight|settodepth)$/.test(w)) return -1;
+  const m = /^\s*(?:\{\s*\\([A-Za-z@]+)\s*\}|\\([A-Za-z@]+))/.exec(src.slice(k, Math.min(end, k + 80)));
+  if (!m) return -1;
+  const name = m[1] || m[2];
+  const g = _ipReadGroup(src, k + m[0].length, end);
+  if (!g) return -1;
+  if (w === 'setlength' && (name === 'epigraphwidth' || name === 'epigraphrule')) {
+    const ep = ctx.docx.epi || (ctx.docx.epi = { w: { f: 0.4 }, rule: 0.4 });
+    const v = _ipDocxLength(g.body);
+    if (v && name === 'epigraphwidth') ep.w = v;
+    else if (v && name === 'epigraphrule') ep.rule = v.tw !== undefined ? v.tw / 20 : 0.4;
+  }
+  return g.end;
+}
+/**
+ * R260q docx mode: a line-spacing command at k (after the command word w) → { v, kind, end } or null. v = 'double' |
+ * 'onehalf' | 'single' (setspace's commands: the stretch depends on the class's font size) or a number (the stretch);
+ * kind 'setspace' (footnotes, floats, the title stay single) or 'raw' (\linespread / \baselinestretch: everything).
+ */
+function _ipDocxSpacingCmd(src, w, k, end) {
+  if (w === 'doublespacing' || w === 'onehalfspacing' || w === 'singlespacing') return { v: w.replace(/spacing$/, ''), kind: 'setspace', end: k };
+  if (w !== 'setstretch' && w !== 'linespread' && w !== 'renewcommand' && w !== 'def') return null;
+  const s = src.slice(k, Math.min(end, k + 80));
+  let m;
+  if (w === 'setstretch' || w === 'linespread') {
+    m = /^\s*\{\s*(\d*\.?\d+)\s*\}/.exec(s);
+    if (!m) return null;
+    let e = k + m[0].length;
+    if (w === 'linespread') { const sf = /^\s*\\selectfont(?![A-Za-z])/.exec(src.slice(e, e + 20)); if (sf) e += sf[0].length; }
+    return { v: parseFloat(m[1]), kind: w === 'setstretch' ? 'setspace' : 'raw', end: e };
+  }
+  m = /^\s*(?:\{\s*\\baselinestretch\s*\}|\\baselinestretch)\s*\{\s*(\d*\.?\d+)\s*\}/.exec(s);
+  return m ? { v: parseFloat(m[1]), kind: 'raw', end: k + m[0].length } : null;
+}
+/** R260q: setspace's environments → the value of _ipDocxSpacingCmd (spacing: its {stretch} argument). */
+const _IP_DOCX_SPACING_ENVS = { doublespace: 'double', onehalfspace: 'onehalf', singlespace: 'single', 'singlespace*': 'single', spacing: 'arg' };
+/** R260l docx mode: etoolbox / xpatch patches of a command — definitions, they print nothing. Value = groups after the command. */
+const _IP_DOCX_PATCH_CMDS = { appto: 1, gappto: 1, eappto: 1, xappto: 1, preto: 1, gpreto: 1, epreto: 1, xpreto: 1,
+  apptocmd: 3, pretocmd: 3, patchcmd: 4, xapptocmd: 3, xpretocmd: 3, xpatchcmd: 4 };
+/** R260l: the end of `\appto\listoffigures{…}` / `\patchcmd{\x}{a}{b}{}{}` from k (after the command word), or -1. */
+function _ipDocxPatchEnd(ctx, w, src, k, end) {
+  if (!ctx.docx || !_ipHas(_IP_DOCX_PATCH_CMDS, w)) return -1;
+  const m = /^\s*(?:\{\s*\\[A-Za-z@]+\s*\}|\\[A-Za-z@]+)/.exec(src.slice(k, Math.min(end, k + 80)));
+  if (!m) return -1;
+  let q = k + m[0].length;
+  for (let n = 0; n < _IP_DOCX_PATCH_CMDS[w]; n++) {
+    const s = /^\s*(?:%[^\n]*\n\s*)*/.exec(src.slice(q, q + 400)); q += s ? s[0].length : 0;
+    const g = _ipReadGroup(src, q, end); if (!g) return n ? q : -1; q = g.end;
+  }
+  return q;
+}
 /** R210 docx mode: environments kept as source (pictures, code-like bodies); every other unknown environment is read as content. */
 const _IP_DOCX_OPAQUE_ENVS = { tikzpicture: 1, pgfpicture: 1, picture: 1, pspicture: 1, axis: 1, semilogyaxis: 1, loglogaxis: 1, forest: 1, xy: 1, xymatrix: 1,
-  tikzcd: 1, circuitikz: 1, feynman: 1, feynmandiagram: 1, algorithmic: 1, algorithmicx: 1, CCSXML: 1, filecontents: 1, verbatimtab: 1, minted: 1, Verbatim: 1, lstlisting: 1 };
+  tikzcd: 1, circuitikz: 1, feynman: 1, feynmandiagram: 1, algorithmic: 1, algorithmicx: 1, CCSXML: 1, filecontents: 1, verbatimtab: 1, minted: 1, Verbatim: 1, lstlisting: 1,
+  BVerbatim: 1, LVerbatim: 1 };   // R260h: fancyvrb's boxed / list forms are verbatim too (BVerbatim was read as text, its % as comments)
 /** R237 docx mode: definition commands (a conditional holding one is not dropped whole: the definition must run). */
 const _IP_DOCX_DEF_RE = /\\(?:def|gdef|edef|xdef|let|newcommand|renewcommand|providecommand|DeclareRobustCommand|newenvironment|newtheorem)(?![A-Za-z])/;
 /** R237 docx mode: citation commands of revtex / natbib-like packages → the command whose form they print. */
 const _IP_DOCX_CITE_ALIAS = Object.assign(Object.create(null), { onlinecite: 'citenum', newcite: 'citet', citeyearpar: 'citeyearpar',
   citealtp: 'citealp', Citealt: 'citealt', Citealp: 'citealp', Citep: 'citep', Cite: 'Cite', citeA: 'citet', shortcite: 'shortcite' /* R242: the core decides (named style: [year]; else \cite) */, citeNP: 'citealp',
-  citenum: 'citenum' /* R244 S5: natbib's bare number (2209.00476, 1609.00077) was printed as text */ });
+  citenum: 'citenum' /* R244 S5: natbib's bare number (2209.00476, 1609.00077) was printed as text */,
+  // R260 D-5: biblatex — capitalised forms, \smartcite (= \autocite), \supercite, \footcite / \footcitetext, \fullcite
+  Textcite: 'textcite', Autocite: 'autocite', Parencite: 'parencite', smartcite: 'autocite', Smartcite: 'autocite', supercite: 'supercite',
+  Footcite: 'footcite', footcitetext: 'footcite', fullcite: 'cite' });
 /**
  * R237 docx mode: class commands inside an author / keyword block → how their argument prints: text after a separator
  * (', '), a superscript mark, nothing, or a labelled line. JMLR \name \addr, ACM \institution \country …, elsarticle \ead
@@ -6275,7 +6661,7 @@ const _IP_DOCX_AUTHOR_CMDS = Object.assign(Object.create(null), {
   city: { args: 1, pre: ', ' }, state: { args: 1, pre: ', ' }, postcode: { args: 1, pre: ' ' }, streetaddress: { args: 1, pre: ', ' },
   affil: { args: 1, pre: ', ' }, address: { args: 1, pre: ', ' }, institute: { args: 1, pre: ', ' }, orcid: { args: 1, drop: true },
   ead: { args: 1, pre: ', ' }, email: { args: 1, pre: ', ' }, emails: { args: 1, pre: ', ' }, affiliations: { args: 1, pre: ', ' },
-  fnms: { args: 1, pre: '' }, snm: { args: 1, pre: '' }, corref: { args: 1, drop: true }, tnoteref: { args: 1, drop: true },
+  fnms: { args: 1, pre: '' }, snm: { args: 1, pre: '' }, surname: { args: 1, pre: '' } /* R260: revtex */, authorcr: { args: 0, out: ', ' } /* R260: authblk / KOMA line break */, corref: { args: 1, drop: true }, tnoteref: { args: 1, drop: true },
   fnref: { args: 1, drop: true }, thanksref: { args: 1, drop: true }, thanksmark: { args: 1, drop: true }, runauthor: { args: 1, drop: true },
   runtitle: { args: 1, drop: true }, inst: { args: 1, sup: true }, IEEEauthorblockN: { args: 1, pre: '' }, IEEEauthorblockA: { args: 1, pre: ', ', lines: true },
   icmlauthor: { args: 2, pre: '' }, kwd: { args: 1, kwd: true }, subjclass: { args: 1, label: 'Mathematics Subject Classification: ' },
@@ -6285,6 +6671,11 @@ const _IP_DOCX_AUTHOR_CMDS = Object.assign(Object.create(null), {
 const _IP_DOCX_PICTURE_ENVS = { tikzpicture: '[TikZ picture]', pgfpicture: '[TikZ picture]', circuitikz: '[TikZ picture]', axis: '[TikZ picture]',
   semilogyaxis: '[TikZ picture]', loglogaxis: '[TikZ picture]', forest: '[TikZ picture]', feynman: '[TikZ picture]', feynmandiagram: '[TikZ picture]',
   picture: '[picture]', pspicture: '[picture]' };
+/** R260n docx mode: drawing environments met as blocks → a placeholder box (the image placeholder's), text below. */
+const _IP_DOCX_DRAWING_ENVS = { tikzpicture: 1, pgfpicture: 1, circuitikz: 1, axis: 1, semilogyaxis: 1, semilogxaxis: 1, loglogaxis: 1, polaraxis: 1,
+  groupplot: 1, forest: 1, feynman: 1, feynmandiagram: 1, picture: 1, pspicture: 1, xy: 1, xymatrix: 1, dependency: 1, asy: 1 };
+/** R260n: the drawing placeholder's text ({env} = the environment), user's words 11-27 (as "[Image: x — insert here]"). */
+const IMPORT_DRAWING_PLACEHOLDER = '[Drawing: {env} — insert image here]';
 /** R237 docx mode: wrapper environments met inline whose content is text → number of arguments after \begin{…}. */
 const _IP_DOCX_INLINE_WRAP_ENVS = { CJK: 2, 'CJK*': 2, sideways: 0, turn: 1, rotate: 1, landscape: 0, adjustbox: 1, scope: 0, spacing: 1,
   singlespace: 0, onehalfspace: 0, doublespace: 0, small: 0, footnotesize: 0, scriptsize: 0, tiny: 0, large: 0, Large: 0, normalsize: 0 };
@@ -6296,16 +6687,129 @@ const IMPORT_CAPTION_PREFIX = 'Caption: ';
 /** Placeholder paragraph text for \tableofcontents (an add-on cannot create a TOC). ASCII ">" — Export has no symbol for ▸. */
 const IMPORT_TOC_PLACEHOLDER = '[Table of contents — insert with Insert > Table of contents]';
 
+/**
+ * R260p docx mode: a paper macro in the \includegraphics file name, as defined where the figure is (2101.00126:
+ * `\def\ffile{f-exp}` before each figure, `\includegraphics{\ffile}` — the box said "ffile" and the file was not looked up).
+ * Argument-less macros only; an unknown one stays as written.
+ */
+function _ipDocxGraphicsFile(ctx, file) {
+  if (!ctx.docx || file.indexOf('\\') < 0) return file;
+  let s = file;
+  for (let n = 0; n < 8; n++) {
+    const t = s.replace(/\\([A-Za-z@]+)\s*/g, function (m, w) { const d = ctx.macros.zero[w]; return typeof d === 'string' && d.indexOf('\\' + w) < 0 ? d : m; });
+    if (t === s) break;
+    s = t;
+  }
+  return s.trim();
+}
 /** A bold placeholder paragraph for an image we cannot place + graphics_missing (once per file). */
 function _ipGraphicsPlaceholder(ctx, pushBlock, from, to, fileName) {
   const src = ctx.src;
   const text = src.slice(from, to).trim();
   let file = fileName;
-  if (!file) { const m = /\{([^{}]*)\}\s*$/.exec(text); file = m ? m[1].trim() : text; }
+  if (!file) { const m = /\{([^{}]*)\}\s*$/.exec(text); file = m ? _ipDocxGraphicsFile(ctx, m[1].trim()) : text; }
   if (!ctx.seen.graphics[file]) { ctx.seen.graphics[file] = true; ctx.warn('graphics_missing', { file: file }, _ipLine(ctx, from)); }
   const ph = { t: 'para', align: null, runs: [{ t: 'txt', s: _ipImagePlaceholderText(file), b: true }] };
-  if (ctx.docx) ph.docx = { figure: file };                 // R210: a boxed placeholder in the Word document
+  // R210: a boxed placeholder in the Word document; R260 item 7: + the \includegraphics options and the line width, for
+  // the image when the file came with the upload
+  if (ctx.docx) { const go = /^\\includegraphics\*?\s*\[([^\]]*)\]/.exec(text); ph.docx = { figure: file, gopt: go ? go[1] : '', lw: ctx.lwStack && ctx.lwStack.length ? ctx.lwStack[ctx.lwStack.length - 1] : '' }; }
   pushBlock(ph);
+}
+
+/**
+ * R260 D-2 docx mode: \affil[m]{…} (authblk), \affiliation[m]{…} (elsarticle, revtex, acmart) and \ead[url]{…} met after an
+ * \author and before the title is made → ctx.front. Returns the index after the command, or -1 (not one / not collected).
+ */
+function _ipDocxFrontCollect(ctx, w, src, k, end) {
+  if (w !== 'affil' && w !== 'affiliation' && w !== 'ead' && !(w === 'address' && ctx.front && ctx.front.els)) return -1;
+  if (!ctx.front || ctx.madeTitle || src !== ctx.src || !ctx.front.authors.length) return -1;
+  const o = _ipReadOptional(src, k, end);
+  const g = _ipReadGroup(src, o ? o.end : k, end); if (!g) return -1;
+  if (w === 'ead') ctx.front.emails.push({ url: !!(o && /url/i.test(o.body)), runs: _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 }), author: ctx.front.authors.length - 1 });
+  else ctx.front.affils.push({ mark: o ? o.body.trim() : '', runs: _ipDocxAffilRuns(ctx, g), after: ctx.front.authors.length });
+  return g.end;
+}
+/** R260 D-2: an affiliation's text; elsarticle's key=value form (organization={…}, city={…}, country={…}) → its values, in order. */
+function _ipDocxAffilRuns(ctx, g) {
+  const src = ctx.src;
+  if (!/^\s*[A-Za-z]+\s*=/.test(g.body)) return _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 });
+  const out = [];
+  const piece = function (a, z) {
+    const eq = src.indexOf('=', a); if (eq < 0 || eq >= z) return;
+    let vs = eq + 1, ve = z;
+    while (vs < ve && /\s/.test(src[vs])) vs++;
+    while (ve > vs && /\s/.test(src[ve - 1])) ve--;
+    if (src[vs] === '{' && _ipGroupEnd(src, vs, ve) === ve) { vs++; ve--; }
+    const runs = _ipParseInline(ctx, vs, ve, { mode: 'heading', depth: 0 });
+    if (_ipRunsEmpty(runs)) return;
+    if (out.length) out.push({ t: 'txt', s: ', ' });
+    Array.prototype.push.apply(out, runs);
+  };
+  let d = 0, s = g.bodyStart;
+  for (let j = g.bodyStart; j < g.bodyEnd; j++) {
+    const c = src[j];
+    if (c === '\\') { j++; continue; }
+    if (c === '{') d++; else if (c === '}') d--;
+    else if (c === ',' && d === 0) { piece(s, j); s = j + 1; }
+  }
+  piece(s, g.bodyEnd);
+  return out;
+}
+/**
+ * R260 D-2: the title block's lines from ctx.front → [authors line, affiliation lines…, e-mail line] (runs each), or null
+ * when there is one \author and nothing collected (the old single SUBTITLE line). Marks: the authors' and affiliations'
+ * own (authblk [1,2], elsarticle [a]) when the affiliations have them; else (revtex / acmart) an affiliation belongs to
+ * the authors since the previous one, numbered when there are two or more.
+ */
+function _ipDocxFrontLines(ctx) {
+  const F = ctx.front, A = F.authors;
+  if (!A.length || (A.length === 1 && !F.affils.length && !F.emails.length)) return null;
+  const sup = function (s) { return { t: 'txt', s: s, sup: true }; };
+  const marks = A.map(function () { return []; });
+  let affLines = [];
+  if (F.affils.some(function (f) { return f.mark; })) {
+    A.forEach(function (a, k) { if (a.mark) marks[k].push(a.mark); });
+    affLines = F.affils.map(function (f) { return (f.mark ? [sup(f.mark)] : []).concat(f.runs); });
+  } else {
+    const uniq = [], idx = [];
+    F.affils.forEach(function (f) { const key = JSON.stringify(f.runs); let n = uniq.indexOf(key); if (n < 0) { n = uniq.push(key) - 1; affLines.push(f.runs); } idx.push(n); });
+    let start = 0, cur = -1;
+    F.affils.forEach(function (f, j) {
+      if (f.after !== cur) { if (cur >= 0) start = cur; cur = f.after; }
+      for (let k = start; k < Math.min(f.after, A.length); k++) if (marks[k].indexOf(String(idx[j] + 1)) < 0) marks[k].push(String(idx[j] + 1));
+    });
+    // no numbers of ours when the source typed its own marks ($^{1}$ after the names / before the affiliations, 1506.00336)
+    const typed = function (runs) { return runs.some(function (r) { return r.t === 'eqimg' || r.sup; }); };
+    if (uniq.length < 2 || A.some(function (a) { return typed(a.runs); }) || F.affils.some(function (f) { return f.runs[0] && typed([f.runs[0]]); })) marks.forEach(function (m) { m.length = 0; });
+    else affLines = affLines.map(function (r, n) { return [sup(String(n + 1))].concat(r); });
+  }
+  const line = [];
+  A.forEach(function (a, k) {
+    if (k) line.push({ t: 'txt', s: k < A.length - 1 ? ', ' : A.length > 2 ? ', and ' : ' and ' });
+    // the affiliation marks go right after the name, before a \thanks / \corref footnote mark at its end
+    const runs = a.runs.slice(), last = runs[runs.length - 1];
+    // (a footnote marker, or a superscript mark of its own such as \footnotemark: authblk's \samethanks)
+    const fm = marks[k].length && last && last.t === 'txt' ? (last.sup ? { index: 0, 1: last.s } : /((?:D\d+\s*)+)$/.exec(last.s)) : null;
+    if (fm && last.sup) runs.pop();
+    else if (fm) runs[runs.length - 1] = Object.assign({}, last, { s: last.s.slice(0, fm.index).replace(/\s+$/, '') });
+    Array.prototype.push.apply(line, runs);
+    if (marks[k].length) line.push(sup(marks[k].join(',') + (fm ? ',' : '')));
+    if (fm) line.push(Object.assign({}, last, { s: fm[1].trim() }));
+  });
+  const plain = function (runs) { return runs.map(function (r) { return r.t === 'txt' ? r.s : ''; }).join('').replace(/[^]*/g, '').replace(/\s+/g, ' ').trim(); };
+  const mail = [];
+  [false, true].forEach(function (url) {
+    const es = F.emails.filter(function (e) { return e.url === url; }); if (!es.length) return;
+    const r = [{ t: 'txt', s: url ? 'URL: ' : 'Email: ' }];
+    es.forEach(function (e, n) {
+      if (n) r.push({ t: 'txt', s: ', ' });
+      Array.prototype.push.apply(r, e.runs);
+      const who = A.length > 1 && A[e.author] ? plain(A[e.author].runs) : '';
+      if (who) r.push({ t: 'txt', s: ' (' + who + ')' });
+    });
+    mail.push(r);
+  });
+  return [line].concat(affLines, mail);
 }
 
 /** Emits the TITLE heading (+ SUBTITLE lines for a non-empty \author / \date) at \maketitle. */
@@ -6313,11 +6817,55 @@ function _ipEmitTitle(ctx, out, pushBlock, pos) {
   if (ctx.madeTitle) return;
   ctx.madeTitle = true;
   if (ctx.title && !_ipRunsEmpty(ctx.title.runs)) pushBlock({ t: 'heading', level: 'TITLE', runs: ctx.title.runs });
-  const subs = [ctx.author, ctx.date];
+  const front = ctx.front ? _ipDocxFrontLines(ctx) : null;     // R260 D-2: authors, affiliations, e-mails
+  // R260l: thesis fields after the authors ("Advisor: …"), \degreemonth + \degreeyear as the date when there is no \date.
+  // R260l F5b (user 11-27, like the class's title page): the author larger; \prevdegrees right under it (tight, body
+  // size); the centred fields, then the date; \department + \thesisdate as one right-aligned block with no gap (the
+  // class's Author signature block); then \supervisor / \chairman lines. No words added.
+  const meta = [], when = [], prev = [], tdate = [], sig = [];
+  let dept = null;
+  const label = function (m, lead) {
+    const v = m.runs2 ? m.runs.concat([{ t: 'txt', s: ', ' }], m.runs2) : m.runs;
+    // no label when the value already says it (mitthesis \department{Department of Physics})
+    const said = v.map(function (r) { return r.t === 'txt' ? r.s : ''; }).join('').trim().toLowerCase().indexOf(String(lead).toLowerCase()) === 0;
+    return said ? v : [{ t: 'txt', s: lead + ': ' }].concat(v);
+  };
+  (ctx.thesisMeta || []).forEach(function (m) {
+    const lead = _IP_DOCX_THESIS_META[m.cmd];
+    if (m.cmd === 'prevdegrees') { prev.push(m.runs); return; }
+    if (m.cmd === 'thesisdate') { tdate.push(m.runs); return; }
+    // R260l F5b (user 11-27): mitthesis \supervisor{name}{title} / \chairman{name}{title} — right-aligned blocks as
+    // the class prints them (its own "Thesis Supervisor" line kept; no "Certified by" / "Accepted by" / dots)
+    if (m.cmd === 'chairman') { sig.push([m.runs].concat(m.runs2 ? [m.runs2] : [])); return; }
+    if (m.cmd === 'supervisor' && m.runs2) { sig.push([m.runs, m.runs2, [{ t: 'txt', s: 'Thesis Supervisor' }]]); return; }
+    if (m.cmd === 'supervisor') { meta.push(label(m, lead)); return; }
+    if (m.cmd === 'degree') { meta.push(m.runs); return; }   // R260p (user 11-27): the degree text alone — the PDF has no "Degree:"
+    if (m.cmd === 'department') { dept = label(m, lead); return; }
+    if (lead) meta.push(label(m, lead));
+    else if (!ctx.date) { if (m.cmd === 'degreemonth') when.unshift.apply(when, m.runs.concat([{ t: 'txt', s: ' ' }])); else when.push.apply(when, m.runs); }
+  });
+  const date = ctx.date || (when.length ? when : null);
+  const thesis = !!(ctx.thesisMeta && ctx.thesisMeta.length);
+  // department alone stays a centred line where it was; with a thesis date it heads the right-aligned block
+  const right = tdate.length ? (dept ? [dept] : []).concat(tdate) : [];
+  if (dept && !tdate.length) meta.unshift(dept);
+  const authors = front ? front : [ctx.author];
+  const subs = [];
+  authors.forEach(function (r, k) { subs.push({ runs: r, role: thesis && k === 0 ? 'author' : null }); });
+  prev.forEach(function (r) { subs.push({ runs: r, role: 'prev' }); });
+  meta.forEach(function (r) { subs.push({ runs: r }); });
+  subs.push({ runs: date });
+  // a right-aligned block: no gap between its lines, a gap before and after it
+  const block = function (lines) {
+    lines = lines.filter(function (r) { return r && !_ipRunsEmpty(r); });
+    lines.forEach(function (r, k) { subs.push({ runs: r, role: lines.length === 1 ? 'rightOnly' : k === 0 ? 'rightFirst' : k === lines.length - 1 ? 'rightLast' : 'right' }); });
+  };
+  if (right.length) block(right);
+  sig.forEach(block);
   for (let k = 0; k < subs.length; k++) {
-    if (!subs[k] || _ipRunsEmpty(subs[k])) continue;
+    if (!subs[k].runs || _ipRunsEmpty(subs[k].runs)) continue;
     if (!ctx.metaWarned) { ctx.metaWarned = true; ctx.warn('meta_as_subtitle', {}, _ipLine(ctx, pos)); }
-    pushBlock({ t: 'heading', level: 'SUBTITLE', runs: subs[k] });
+    pushBlock(Object.assign({ t: 'heading', level: 'SUBTITLE', runs: subs[k].runs }, subs[k].role && ctx.docx ? { docx: { titleRole: subs[k].role } } : {}));
   }
 }
 
@@ -6364,16 +6912,23 @@ function _ipParagraphEnd(ctx, i, end) {
         return j;
       }
       if (w === 'end' || w === 'item' || w === 'par' || w === 'maketitle' || w === 'tableofcontents' || w === 'caption' || (ctx.docx && w === 'subcaption') ||
+          (ctx.docx && (w === 'listoffigures' || w === 'listoftables' || w === 'epigraph' || w === 'Tree')) ||   // R260l / R260n: blocks of their own
           _IP_HEADING_CMDS[w] || _IP_PAGEBREAK_CMDS[w] || _IP_MACRO_CMDS[w] || w === 'usepackage' || w === 'documentclass' ||
           w === 'hrule' || w === 'includegraphics' || (_IP_BIB_CMDS[w] !== undefined) || (_IP_IGNORE_CMDS[w] !== undefined && _ipIsBlockOnly(w) && w !== 'noindent')) {
         return j > i ? j : j;
       }
       if (w === 'verb') { j = _ipVerbEnd(src, cw.wordEnd, end); continue; }
+      // R260l docx mode: a command patch holds the name of a block command (\appto\listoffigures{…}) — it is one unit
+      if (ctx.docx && _ipHas(_IP_DOCX_PATCH_CMDS, w)) { const pe = _ipDocxPatchEnd(ctx, w, src, cw.wordEnd, end); if (pe >= 0) { j = pe; continue; } }
       // R222 docx mode: \subfloat[…]{\label{x}\includegraphics…} is one inline unit — the image inside must not end the
       // paragraph in the middle of the group (2101.00114 lost the label's last character, "cona011" → "cona01")
       if (ctx.docx && (w === 'subfloat' || w === 'subfigure')) { j = _ipSkipArgs(src, cw.wordEnd, end, 3); continue; }
       // R237 docx mode: a \vbox / \hbox group is inline too — the \hrule of a hand-drawn QED box ended the paragraph inside it
       if (ctx.docx && (w === 'vbox' || w === 'vtop' || w === 'hbox')) { j = _ipSkipArgs(src, cw.wordEnd, end, 1); continue; }
+      // R260g docx mode: \blfootnote's text is often several lines with blank ones (coling2020: the licence after a comment
+      // line and a blank line) — the note is one unit, a blank line inside it does not end the paragraph around it
+      // (R260h: only a group that closes — an unclosed one would take the rest of the document into the paragraph)
+      if (ctx.docx && w === 'blfootnote' && _ipGroupCloses(src, cw.next, end)) { j = _ipReadGroup(src, cw.next, end).end; continue; }
       // R237 docx mode: a TeX conditional without definitions inside stays in the paragraph up to its \fi (the inline
       // reader drops it whole); one with a \def keeps the old split so the definition still runs
       if (ctx.docx && /^(ifx|ifdim|ifnum|ifcsname|ifdefined)$/.test(w)) {
@@ -6410,6 +6965,7 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
   const line = _ipLine(ctx, beginPos);
 
   if (_IP_LIST_ENVS[name]) { _ipParseList(ctx, out, name, bodyStart, bodyEnd, o); return after; }
+  if (ctx.docx && name === 'longtable') { _ipDocxLongtable(ctx, bodyStart, bodyEnd, line, pushBlock); return after; }   // R260 D-3
   if (_IP_TABLE_ENVS[name]) { pushBlock(_ipParseTabular(ctx, name, bodyStart, bodyEnd, line)); return after; }
   if (_IP_FLOAT_ENVS[name]) {
     let s = bodyStart; const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end;
@@ -6466,10 +7022,28 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
     _ipParseBlocks(ctx, out, g ? g.end : s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
     return after;
   }
+  // R260l F5 docx mode: mitthesis' abstractpage = its "Abstract" page (the class wraps the abstract environment)
+  if (ctx.docx && name === 'abstractpage') name = 'abstract';
+  // R260q docx mode: setspace's environments — that line spacing for their body, the one before after it
+  if (ctx.docx && _ipHas(_IP_DOCX_SPACING_ENVS, name)) {
+    let s = bodyStart, v = _IP_DOCX_SPACING_ENVS[name];
+    if (v === 'arg') { const g = _ipReadGroup(src, s, bodyEnd); v = g && /^\s*\d*\.?\d+\s*$/.test(g.body) ? parseFloat(g.body) : null; if (g) s = g.end; }
+    if (v !== null) pushBlock({ t: 'docxmark', docx: { spacing: 'push', v: v, kind: 'setspace' } });
+    _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
+    if (v !== null) pushBlock({ t: 'docxmark', docx: { spacing: 'pop' } });
+    return after;
+  }
   if (name in _IP_TRANSPARENT_ENVS || _ipHas(IMPORT_LANG_NAMES, name)) {   // \begin{french}: polyglossia's form
     let s = bodyStart;
     if (name === 'otherlanguage' || name === 'otherlanguage*') { const g = _ipReadGroup(src, s, bodyEnd); if (g) s = g.end; }
     if (_ipHas(IMPORT_LANG_NAMES, name)) { const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end; }
+    // R260b docx mode: a minipage's width is the \linewidth of the figures in it (nested: against the enclosing one)
+    let mpLw = false;
+    if (name === 'minipage' && ctx.lwStack) {
+      let q = s; for (let a = 0; a < 3; a++) { const op = _ipReadOptional(src, q, bodyEnd); if (!op) break; q = op.end; }
+      const wg = _ipReadGroup(src, q, bodyEnd);
+      if (wg && /width|^\s*[\d.]+\s*(pt|cm|mm|in|bp)\s*$/.test(wg.body)) { ctx.lwStack.push(_ipDocxNestLw(wg.body.trim(), ctx.lwStack[ctx.lwStack.length - 1])); mpLw = true; }
+    }
     if (name === 'minipage') s = _ipSkipArgs(src, s, bodyEnd, 3);
     if (name === 'frame') { const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end; }
     const label = _IP_TRANSPARENT_ENVS[name];
@@ -6483,6 +7057,7 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
       return after;
     }
     _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
+    if (mpLw) ctx.lwStack.pop();
     return after;
   }
   if (ctx.docx && name === 'thebibliography') return _ipDocxBibliography(ctx, bodyStart, bodyEnd, o, pushBlock, after);
@@ -6577,6 +7152,11 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
     // a width / title argument right after \begin{…} (subfigure{0.5\textwidth}, minipage, tcolorbox[…]{title})
     const g1 = /^\s*\{/.test(src.slice(s, s + 20)) ? _ipReadGroup(src, s, bodyEnd) : null;
     if (g1 && /^\s*[-\d.]*\s*\\?[A-Za-z]*(width|height)\b|^\s*[-\d.]+\s*(pt|cm|mm|in|em|ex)\s*$/.test(g1.body)) s = g1.end;
+    // R260 item 7: subfigure{0.45\textwidth} / minipage{…}: \linewidth inside is that width (figure sizes)
+    const lwSet = !!(g1 && s === g1.end && !/height/.test(g1.body) && ctx.front);
+    // R260b: \linewidth here is the enclosing one (a minipage{0.5\linewidth} inside a subfigure{0.4\textwidth} = 0.2\textwidth)
+    const lwSpec = lwSet ? _ipDocxNestLw(g1.body.trim(), ctx.lwStack[ctx.lwStack.length - 1]) : '';
+    if (lwSet) ctx.lwStack.push(lwSpec);
     const base = name.replace(/\*$/, '');
     // R222: a float the source declares (newfloat \DeclareFloatingEnvironment, float \newfloat) keeps its own counter
     // (2001.03780 suppfigure A.1 …); the writer reads its name / numbering from the preamble
@@ -6584,9 +7164,10 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
     const fl = /^algorithm\d*$/.test(base) ? 'algorithm' : (base === 'subfigure' || base === 'subtable') ? base : declared ? base : /^supp(figure|table)$/.test(base) ? base.slice(4) : o.float;
     const a2e = ctx.docx.a2e && /^(algorithm\d*|procedure|function)$/.test(base);   // R222: algorithm2e pseudo-code lines
     if (!a2e) ctx.warn('environment_read_as_text', { env: name }, line);
-    if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: { floatStart: fl } });
+    if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: lwSet ? { floatStart: fl, lw: lwSpec } : { floatStart: fl } });
     if (!(a2e && _ipDocxAlgo2e(ctx, s, bodyEnd, out, pushBlock, { nesting: o.nesting, float: fl, proc: /^(procedure|function)$/.test(base) ? (base === 'function' ? 'Function' : 'Procedure') : null })))
       _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: fl });
+    if (lwSet) ctx.lwStack.pop();
     if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: { floatEnd: fl } });
     return after;
   }
@@ -6601,7 +7182,13 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
   // unknown environment → its whole source kept as monospace lines + one warning
   ctx.warn('unknown_environment', { env: name }, line);
   ctx.stats.unknownEnvironments++;
-  _ipMonoLines(ctx, out, _ipExpandMathInText(ctx, src.slice(beginPos, after), line));
+  // R260n docx mode: a drawing we cannot draw (forest, tikzpicture, pspicture …) — the placeholder box of a missing image,
+  // never its source in the Word body; a caption around it stays as for an image placeholder
+  if (ctx.docx && _ipHas(_IP_DOCX_DRAWING_ENVS, name.replace(/\*$/, ''))) {
+    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: IMPORT_DRAWING_PLACEHOLDER.replace('{env}', name.replace(/\*$/, '')), b: true }], docx: { drawing: name.replace(/\*$/, '') } });
+    return after;
+  }
+  _ipMonoLines(ctx, out, _ipExpandMathInText(ctx, _ipDocxKeptSource(ctx, src.slice(beginPos, after), true), line));
   return after;
 }
 
@@ -6923,6 +7510,90 @@ function _ipNextListSegment(ctx, p, e) {
 }
 
 /**
+ * R260 D-3 docx mode: longtable. The body is split at \endfirsthead / \endhead / \endfoot / \endlastfoot (top level) into
+ * sections; the table is written as header (the first head, else the head — once, marked to repeat on every page in Word),
+ * body, foot (the last foot, else the foot — once, at the end). A \caption row becomes the table's numbered caption above
+ * it (its \label names that caption); a repeated caption in the other head is dropped. Each part is parsed by
+ * _ipParseTabular on a copy of the source where everything but the column spec and that part is blanked (offsets and
+ * lines kept), then the rows and rules are joined.
+ */
+function _ipDocxLongtable(ctx, bodyStart, bodyEnd, line, pushBlock) {
+  const src = ctx.src;
+  // the column spec: [pos]{spec}
+  let s0 = bodyStart; const op = _ipReadOptional(src, s0, bodyEnd); if (op) s0 = op.end;
+  { let q = s0; while (q < bodyEnd && /\s/.test(src[q])) q++; const g = _ipReadGroup(src, q, bodyEnd); if (g) s0 = g.end; }
+  // top-level positions: markers and row ends
+  const marks = [], rowEnds = [];
+  for (let j = s0, d = 0; j < bodyEnd; j++) {
+    const c = src[j];
+    if (c === '%') { while (j < bodyEnd && src[j] !== '\n') j++; continue; }
+    if (c === '{') { d++; continue; }
+    if (c === '}') { d--; continue; }
+    if (c !== '\\') continue;
+    if (d === 0 && src[j + 1] === '\\') { rowEnds.push(j + 2); j++; continue; }
+    const m = d === 0 ? /^\\(endfirsthead|endhead|endfoot|endlastfoot)(?![A-Za-z])/.exec(src.slice(j, j + 14)) : null;
+    if (m) { marks.push({ kind: m[1].slice(3), at: j, end: j + m[0].length }); j += m[0].length - 1; continue; }
+    j++;
+  }
+  const sec = {}; let from = s0;
+  marks.forEach(function (m) { if (!sec[m.kind]) sec[m.kind] = { start: from, end: m.at }; from = m.end; });
+  sec.body = { start: from, end: bodyEnd };
+  const head = sec.firsthead || sec.head || null, foot = sec.lastfoot || sec.foot || null;
+  // the caption row of a section → { capStart, capEnd (the \caption command), rowStart, rowEnd, star }
+  const capRow = function (S) {
+    if (!S) return null;
+    const re = /\\caption(\*?)\s*(?:\[[^\]]*\]\s*)?(?=\{)/g; re.lastIndex = S.start; let m;
+    while ((m = re.exec(src)) && m.index < S.end) {
+      const g = _ipReadGroup(src, re.lastIndex, S.end); if (!g) continue;
+      let rs = S.start; rowEnds.forEach(function (e) { if (e <= m.index && e > rs) rs = e; });
+      let re2 = S.end; for (let k = 0; k < rowEnds.length; k++) if (rowEnds[k] > g.end && rowEnds[k] <= S.end) { re2 = rowEnds[k]; break; }
+      return { star: m[1] === '*', capStart: m.index, g: g, rowStart: rs, rowEnd: re2 };
+    }
+    return null;
+  };
+  // the caption: in the head that is written (or, without heads, the body's first row); the other head's is dropped
+  const capS = head || sec.body, cap = capRow(capS);
+  const keep = function (part, extraBlank) {        // a copy of the source: spec + part, the rest blanked
+    const blank = function (a, b) { return src.slice(a, b).replace(/[^\n]/g, ' '); };
+    const cuts = [[s0, part.start], [part.end, bodyEnd]].concat(extraBlank || []).filter(function (x) { return x[1] > x[0]; }).sort(function (a, b) { return a[0] - b[0]; });
+    let out = src.slice(0, s0), at = s0;
+    cuts.forEach(function (c) { const a = Math.max(c[0], at); if (c[1] <= a) return; out += src.slice(at, a) + blank(a, c[1]); at = c[1]; });
+    return out + src.slice(at);
+  };
+  const capBlank = cap && cap.rowEnd > cap.rowStart ? [[cap.rowStart, cap.rowEnd]] : [];
+  const parse = function (part) {
+    if (!part) return null;
+    const saved = ctx.src;
+    ctx.src = keep(part, part === capS ? capBlank : []);
+    try { return _ipParseTabular(ctx, 'longtable', bodyStart, bodyEnd, line); } finally { ctx.src = saved; }
+  };
+  // the caption first (Table n, its label after it), then the table
+  if (cap) {
+    const runs = _ipParseInline(ctx, cap.g.bodyStart, cap.g.bodyEnd, { mode: 'para', depth: 0 });
+    const lr = /\\label\s*\{[^}]*\}/g; lr.lastIndex = cap.rowStart; let lm;
+    while ((lm = lr.exec(src)) && lm.index < cap.rowEnd) Array.prototype.push.apply(runs, _ipParseInline(ctx, lm.index, lm.index + lm[0].length, { mode: 'para', depth: 0 }));
+    pushBlock(cap.star ? { t: 'para', align: 'center', runs: runs } : { t: 'para', align: 'center', runs: runs, docx: { cap: 'table' } });
+  }
+  const n0 = ctx.stats.tables;
+  const parts = [parse(head), parse(sec.body), parse(foot)];
+  ctx.stats.tables = n0 + 1;
+  const t = parts[1];
+  t.n = n0 + 1;
+  const rows = [], rules = [];
+  let carry = [], hdr = 0;
+  parts.forEach(function (p, k) {
+    if (!p) return;
+    p.rows.forEach(function (r, i) { rows.push(r); rules.push(carry.concat(p.docx.rules[i] || [])); carry = []; });
+    if (k === 0) hdr = rows.length;
+    carry = carry.concat(p.docx.tail || []);
+    if (p.irregular) t.irregular = true;
+  });
+  t.rows = rows; t.docx.rules = rules; t.docx.tail = carry;
+  if (hdr) t.docx.headerRows = hdr;
+  pushBlock(t);
+}
+
+/**
  * tabular body → Table block. Rows split on `\\` and cells on `&` at depth 0;
  * `\hline` & friends dropped. `\multicolumn{n}{spec}{body}` → body + n−1 empty cells,
  * `\multirow{n}{w}{body}` → body; either sets table_merge_flattened (once per table).
@@ -7186,14 +7857,22 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
   while (i < end) {
     const ch = src[i];
 
-    if (ch === '%') { const c0 = i; while (i < end && src[i] !== '\n') i++; if (src === ctx.src) _ipNoteComment(ctx, c0, i); continue; }
+    if (ch === '%') {
+      const c0 = i; while (i < end && src[i] !== '\n') i++; if (src === ctx.src) _ipNoteComment(ctx, c0, i);
+      // R260j docx: as in TeX the comment also takes its line break and the next line's indent — `alpha%⏎beta` is "alphabeta"
+      if (ctx.docx && i < end) { i++; while (i < end && (src[i] === ' ' || src[i] === '\t')) i++; }
+      continue;
+    }
     if (ch === '\n') { b.space(attrs); i++; while (i < end && (src[i] === ' ' || src[i] === '\t' || src[i] === '\n')) i++; continue; }
     if (ch === ' ' || ch === '\t') { b.space(attrs); i++; continue; }
 
     if (ch === '{') {
       const e = _ipGroupEnd(src, i, end);
       const inner = _ipCopyAttrs(attrs);
-      _ipInlineInto(ctx, b, src, i + 1, Math.max(i + 1, e - 1), o, inner);
+      // R260o docx mode: a group the paragraph end cuts open (`{\small\setlength{…}{…}` — \setlength ends the paragraph) has
+      // no '}' before end: its body runs to end (e - 1 cut the last letter, "\smal" unknown in 11 papers)
+      const shut = !ctx.docx || _ipGroupCloses(src, i, end);
+      _ipInlineInto(ctx, b, src, i + 1, shut ? Math.max(i + 1, e - 1) : e, o, inner);
       i = e; continue;
     }
     if (ch === '}') { i++; continue; }
@@ -7283,7 +7962,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
           ctx.warn('unknown_environment', { env: en.name }, lineOf(i));
           ctx.stats.unknownEnvironments++;
           const mono = _ipCopyAttrs(attrs); mono.mono = true;
-          b.push(src.slice(i, bounds.closeEnd).replace(/\n/g, ' '), mono);
+          b.push(_ipDocxKeptSource(ctx, src.slice(i, bounds.closeEnd)).replace(/\n/g, ' '), mono);
         }
         i = bounds.closeEnd; continue;
       }
@@ -7317,6 +7996,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         _ipInlineInto(ctx, b, src, pick.bodyStart, pick.bodyEnd, o, _ipCopyAttrs(attrs));
         i = g3.end; continue;
       }
+      if (w === 'address' && o.mode !== 'heading' && ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, k, end); if (fc >= 0) { i = fc; continue; } }   // R260 D-2 (elsarticle)
       if (ctx.docx && _IP_DOCX_FRONT_CMDS[w] === '') {
         // R210 docx mode: \address{…} / \email{…} / \markboth{…}{…} inside a paragraph print nothing in the body
         let k2 = k; const o0 = _ipReadOptional(src, k2, end); if (o0) k2 = o0.end;
@@ -7448,6 +8128,10 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       if (w === 'footnote' || w === 'thanks' || w === 'footnotetext' || (ctx.docx && /^(cortext|fntext|tnotetext|thankstext)$/.test(w))) {
         const opt = _ipReadOptional(src, k, end); if (opt) k = opt.end;
         const g = _ipReadGroup(src, k, end); if (!g) { i = k; continue; }
+        // R260 D-2: a \cortext / \fntext placed at its author by \corref / \fnref prints nothing here (once only)
+        const ntk = ctx.front && opt && (w === 'cortext' || w === 'fntext') ? ctx.front.notes[w + ':' + opt.body.trim()] : null;
+        if (ntk && ntk.used) { i = g.end; continue; }
+        if (ntk) ntk.used = true;
         const n = ctx.footnotes.length + 1;
         const fb = _ipNewBuilder();
         _ipInlineInto(ctx, fb, src, g.bodyStart, g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
@@ -7472,7 +8156,15 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
           const pre  = notes.length === 2 ? nt(notes[0]) : '';
           const post = notes.length === 2 ? nt(notes[1]) : (notes.length === 1 ? nt(notes[0]) : '');
           if (ctx.docx) {
-            b.push('\uE010C' + (_IP_DOCX_CITE_ALIAS[w] || w) + '\x1f' + keys.join(',') + '\x1f' + pre + '\x1f' + post + '\x1f' + lineOf(i) + '\uE011', attrs);   // R210: + source line
+            const cmd = _IP_DOCX_CITE_ALIAS[w] || w;
+            const mk = '\uE010C' + (cmd === 'footcite' ? 'cite' : cmd) + '\x1f' + keys.join(',') + '\x1f' + pre + '\x1f' + post + '\x1f' + lineOf(i) + '\uE011';   // R210: + source line
+            if (cmd === 'footcite' && o.mode !== 'footnote') {
+              // R260 D-5: biblatex \footcite{k} \u2014 a footnote holding the citation (in a footnote already: the citation)
+              const n = ctx.footnotes.length + 1;
+              ctx.footnotes.push({ n: n, runs: [{ t: 'txt', s: mk + '.' }] });
+              ctx.stats.footnotes++;
+              b.push('\uE010D' + n + '\uE011', attrs);
+            } else b.push(mk, attrs);
             ctx.stats.citations++;
             i = g.end; continue;
           }
@@ -7541,10 +8233,16 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         i = g.end; continue;
       }
       if (w === 'includegraphics') {
-        const k2 = _ipSkipArgs(src, k, end, 2);
+        const k2 = _ipGraphicsEnd(ctx, src, k, end);
         const text = src.slice(i, k2).trim();
-        const mm = /\{([^{}]*)\}\s*$/.exec(text); const file = mm ? mm[1].trim() : text;
+        const mm = /\{([^{}]*)\}\s*$/.exec(text); const file = mm ? _ipDocxGraphicsFile(ctx, mm[1].trim()) : text;
         if (!ctx.seen.graphics[file]) { ctx.seen.graphics[file] = true; ctx.warn('graphics_missing', { file: file }, lineOf(i)); }
+        // R260 item 7 docx mode: a marker (file, options, line width) — the core places the image or the same bold placeholder
+        if (ctx.docx && ctx.lwStack && !/[\x1f-]/.test(file)) {
+          const go = /^\\includegraphics\*?\s*\[([^\]]*)\]/.exec(text);
+          b.push('G' + file + '\x1f' + (go ? go[1].replace(/[\x1f-]/g, '') : '') + '\x1f' + (ctx.lwStack.length ? ctx.lwStack[ctx.lwStack.length - 1] : '') + '', attrs);
+          i = k2; continue;
+        }
         const bold = _ipCopyAttrs(attrs); bold.b = true;
         b.push(_ipImagePlaceholderText(file), bold);
         i = k2; continue;
@@ -7569,10 +8267,15 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       if (w === 'and') { b.push(', ', attrs); i = k; continue; }
       if (w === 'tableofcontents' || _IP_PAGEBREAK_CMDS[w] || w === 'maketitle' || (w === 'hrule' && !ctx.docx)) { i = k; continue; }   // block commands met inline: nothing
       if (w === 'par') { if (!inline) b.pushRun({ t: 'br' }); i = k; continue; }
-      if (_IP_MACRO_CMDS[w] || w === 'usepackage' || w === 'documentclass' || w === 'title' || w === 'author' || w === 'date' || _IP_BIB_CMDS[w] !== undefined) {
+      if (_IP_MACRO_CMDS[w] || w === 'usepackage' || w === 'documentclass' || w === 'title' || w === 'author' || w === 'date' || _IP_BIB_CMDS[w] !== undefined ||
+          (src === ctx.src && _ipDocxThesisMeta(ctx, w, k, end))) {   // R260l: \advisor{…} in a paragraph of title commands
         if (src === ctx.src) { const next = _ipHandleSharedCommand(ctx, cw, i, end); i = next >= 0 ? next : k; } else i = _ipSkipArgs(src, k, end);
         continue;
       }
+      // R260l docx mode: `\setlength\epigraphwidth{0.42\textwidth}` (length without braces) is one assignment
+      if (ctx.docx) { const q = _ipDocxLengthCmd(ctx, w, src, k, end); if (q >= 0) { i = q; continue; } }
+      if (ctx.docx && w === 'epigraphsize') { i = k; continue; }   // R260l: epigraph.sty's font setting, no output
+      if (ctx.docx && _ipHas(_IP_DOCX_PATCH_CMDS, w)) { const pe = _ipDocxPatchEnd(ctx, w, src, k, end); if (pe >= 0) { i = pe; continue; } }   // R260l
       // R237 docx mode: TeX assignments and glue print nothing, nor does their value (`\topsep=0pt`, `\parfillskip=0pt`,
       // `\hskip \labelsep`, `\kern3pt`, `\hglue5mm`, `\rightskip = 3truepc`, `\vrule width.4pt height7pt`); a skip is a space
       if (ctx.docx && (_ipHas(_IP_DOCX_REGISTERS, w) || /^(hskip|vskip|kern|hglue|vglue|hrule|vrule|moveleft|moveright|advance|multiply|divide|addtolength|setlength|settowidth|addvspace)$/.test(w))) {
@@ -7605,6 +8308,12 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       }
       // R237 docx mode: TikZ in running text — \tikz[opts]{…} / \tikz … ; is the "[TikZ picture]" marker; style definitions and
       // \psfrag (relabels an EPS figure) print nothing; \scalebox{s}[v]{x} is x
+      // R260l docx mode: lettrine's drop capital \lettrine[opts]{W}{hat} = "What" (the big letter is a typesetting effect)
+      if (ctx.docx && w === 'lettrine') {
+        let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
+        const g1 = _ipReadGroup(src, q, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
+        if (g2) { _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs); _ipInlineInto(ctx, b, src, g2.bodyStart, g2.bodyEnd, o, attrs); i = g2.end; continue; }
+      }
       if (ctx.docx && w === 'tikz') {
         let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
         const g = /^\s*\{/.test(src.slice(q, q + 8)) ? _ipReadGroup(src, q, end) : null;
@@ -7770,13 +8479,60 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         }
         const k2 = _ipSkipArgs(src, k, end);
         const mono = _ipCopyAttrs(attrs); mono.mono = true;
-        b.push(src.slice(i, k2).replace(/\s+/g, ' '), mono);
+        b.push(_ipDocxKeptSource(ctx, src.slice(i, k2)).replace(/\s+/g, ' '), mono);
         i = k2; continue;
       }
       // R237 docx mode: visible symbols the PDF prints (§ ✓ ° ‘ … pifont \ding, \symbol{n}, tipa, OT2 Cyrillic, \numprint)
       if (ctx.docx) {
+        // R260g: \blfootnote{…} (ACL / COLING / EMNLP styles: \def\blfootnote{\xdef\@thefnmark{}\@footnotetext}) — a footnote
+        // with no mark that does not step the counter (the licence line). Here only when the .tex did not define it (user
+        // macros are expanded above); the .sty's own definition is not read, the built-in meaning stands for it.
+        if (w === 'blfootnote' && _ipGroupCloses(src, k, end)) {   // R260h: unclosed → kept as written (red) below, its text stays
+          const g = _ipReadGroup(src, k, end);
+          if (g) {
+            const n = ctx.footnotes.length + 1, fb = _ipNewBuilder();
+            _ipInlineInto(ctx, fb, src, g.bodyStart, g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
+            ctx.footnotes.push({ n: n, runs: _ipFinishRuns(fb.runs), blank: true });
+            ctx.blankNotes = (ctx.blankNotes || 0) + 1;
+            ctx.stats.footnotes++;
+            b.push('\uE010D' + n + 'b\uE011', attrs);
+            i = g.end; continue;
+          }
+        }
+        // R260g: footmisc \footref{label} — the number of the footnote that holds \label{label}, as a superscript
+        if (w === 'footref') {
+          const g = _ipReadGroup(src, k, end);
+          if (g) {
+            const key = _ipDocxKey(_ipDocxKeyMacro(ctx, g.body));
+            ctx.warn('ref_as_text', { key: key }, lineOf(i));
+            const sa = _ipCopyAttrs(attrs); sa.sup = true;
+            b.push('\uE010Rfootref\x1f' + key + '\x1f' + lineOf(i) + '\uE011', sa);
+            i = g.end; continue;
+          }
+        }
         if (_ipHas(_IP_DOCX_TEXT_SYMBOLS, w)) { b.push(_IP_DOCX_TEXT_SYMBOLS[w], attrs); i = _ipSkipEmptyGroup(src, k, end); continue; }
         // R237: class commands of author / keyword blocks (the PDF prints their text; a mark or a link label prints nothing)
+        // R260 D-2: in running text before the title (elsarticle's frontmatter paragraph): collected for the title block
+        if (o.mode !== 'heading' && ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, k, end); if (fc >= 0) { i = fc; continue; } }
+        // R260 D-2: elsarticle \corref{k} / \fnref{k,l} in an author: the \cortext / \fntext note, as a footnote at the name
+        if ((w === 'corref' || w === 'fnref') && ctx.front) {
+          const gk = _ipReadGroup(src, k, end);
+          if (gk) {
+            let any = false;
+            gk.body.split(',').forEach(function (key) {
+              const nt = ctx.front.notes[(w === 'corref' ? 'cortext:' : 'fntext:') + key.trim()];
+              if (!nt || nt.used) return;
+              nt.used = true; any = true;
+              const n = ctx.footnotes.length + 1, fb = _ipNewBuilder();
+              _ipInlineInto(ctx, fb, ctx.src, nt.g.bodyStart, nt.g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
+              ctx.footnotes.push({ n: n, runs: _ipFinishRuns(fb.runs) });
+              ctx.stats.footnotes++;
+              ctx.warn('footnote_inlined', { n: n }, lineOf(i));
+              b.push('D' + n + '', attrs);
+            });
+            if (any) { i = gk.end; continue; }
+          }
+        }
         const ac = _IP_DOCX_AUTHOR_CMDS[w];
         if (ac) {
           let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
@@ -7837,7 +8593,9 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         if (w === 'footnotemark') {
           const oo = _ipReadOptional(src, k, end);
           const sa = _ipCopyAttrs(attrs); sa.sup = true;
-          b.push(oo ? oo.body.trim() : String(ctx.footnotes.length + 1), sa); i = oo ? oo.end : _ipSkipEmptyGroup(src, k, end); continue;
+          // R260: \footnotemark[\value{footnote}] (authblk's \samethanks, 1501.00481) = the latest footnote's number
+          const fmk = oo ? (ctx.docx && /^\s*\\(?:value\s*\{\s*footnote\s*\}|thefootnote)\s*$/.test(oo.body) ? String(ctx.footnotes.length - (ctx.blankNotes || 0)) : oo.body.trim()) : String(ctx.footnotes.length - (ctx.blankNotes || 0) + 1);   // R260g: \blfootnote takes no number
+          b.push(fmk, sa); i = oo ? oo.end : _ipSkipEmptyGroup(src, k, end); continue;
         }
         const cyr = /^(cyr|CYR)([a-z]+)$/i.exec(w);
         if (cyr && _IP_CYR[cyr[2].toLowerCase()]) { const ch = _IP_CYR[cyr[2].toLowerCase()]; b.push(cyr[1] === 'CYR' ? ch.toUpperCase() : ch, attrs); i = _ipSkipEmptyGroup(src, k, end); continue; }
@@ -7859,12 +8617,18 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
           if (dm) { b.push(_ipCompose(dm[1], IMPORT_ACCENTS[w], w), attrs); i = cw.wordEnd + dm[0].length; continue; }
         }
       }
+      // R260l docx mode: a command an uploaded .cls / .sty defines as a whole page (\makecopyright{2017}) — not invented,
+      // not red: dropped, and the report names the file that defines it
+      if (ctx.docx && ctx.docx.pageCmds && _ipHas(ctx.docx.pageCmds, w)) {
+        ctx.warn('class_page_dropped', { cmd: w, file: ctx.docx.pageCmds[w] }, lineOf(i));
+        i = _ipSkipArgs(src, k, end); continue;
+      }
       // unknown command → the source (command + its arguments) kept as monospace text + warning
       const k2 = _ipSkipArgs(src, k, end);
       ctx.warn('unknown_command', { cmd: w }, lineOf(i));
       ctx.stats.unknownCommands++;
       const mono = _ipCopyAttrs(attrs); mono.mono = true;
-      b.push(_ipExpandMathInText(ctx, src.slice(i, k2).replace(/\s+/g, ' '), lineOf(i)), mono);
+      b.push(_ipExpandMathInText(ctx, _ipDocxKeptSource(ctx, src.slice(i, k2)).replace(/\s+/g, ' '), lineOf(i)), mono);
       i = k2; continue;
     }
 
@@ -7919,6 +8683,81 @@ function _ipIsMathEnvAt(src, i, end) {
  * its line and the line break, so `c.% note⏎\label{x}` is `c.\label{x}`. Kept in the body they
  * hid what Export appends (`% whole-line comment \tag{2}` lost the number) — 1201.0318.
  */
+/**
+ * R260g docx mode: source kept as written (an unknown command / environment, a macro that did not expand) is what TeX
+ * read, so its `%` comments are not in it (coling2020 `\blfootnote{ %final paper: en-us version` printed the comment).
+ * `\%` stays. lines: the line breaks are kept and a line that held only a comment goes (unknown environment lines).
+ * R260h (review B1): text TeX reads verbatim keeps every `%` — a verbatim-like environment (`Verbatim`, `minted`,
+ * `CCSXML`, `filecontents` …, also as the kept environment itself or nested in it), `\verb` / `\Verb` / `\lstinline` /
+ * `\mintinline` (any delimiter) and the target of `\url` / `\path` / `\href` (`printf("%d")` printed "printf(").
+ */
+const _IP_DOCX_VERB_ENVS = { verbatim: 1, 'verbatim*': 1, Verbatim: 1, 'Verbatim*': 1, BVerbatim: 1, 'BVerbatim*': 1, LVerbatim: 1, 'LVerbatim*': 1,
+  SaveVerbatim: 1, VerbatimOut: 1, verbatimtab: 1, listingcont: 1, verbatimwrite: 1, filecontents: 1, 'filecontents*': 1, lstlisting: 1, minted: 1,
+  comment: 1, CCSXML: 1, alltt: 1, lstinputlisting: 1, spverbatim: 1, boxedverbatim: 1, code: 1, Code: 1, pyglist: 1, pycode: 1, sageblock: 1,
+  sagesilent: 1, tcblisting: 1, tcbwritetemp: 1, mdverbatim: 1 };
+const _IP_DOCX_VERB_CMDS = { verb: 1, Verb: 1, lstinline: 1, mintinline: 1, spverb: 1 };
+const _IP_DOCX_URL_CMDS = { url: 1, path: 1, href: 1, nolinkurl: 1 };
+function _ipDocxKeptSource(ctx, s, lines) {
+  s = String(s);
+  if (!ctx.docx || s.indexOf('%') < 0) return s;
+  // R260i (re-review): linear — blanks wait in `ws` until something follows them (a comment drops them in line mode);
+  // trimming them off the whole output at each comment was quadratic (20,000-line tikz: 9.4 s)
+  const out = []; let ws = '', last = '', i = 0;
+  const n = s.length;
+  const put = function (x) { if (!x) return; out.push(ws, x); ws = ''; last = x[x.length - 1]; };
+  const groupEnd = function (k) {            // s[k] === '{' → index after its matching '}' (verbatim-style: no escapes)
+    let d = 0;
+    for (let q = k; q < n; q++) { if (s[q] === '{') d++; else if (s[q] === '}' && --d === 0) return q + 1; }
+    return n;
+  };
+  while (i < n) {
+    const c = s[i];
+    if (c === '\\') {
+      let j = i + 1;
+      while (j < n && /[A-Za-z]/.test(s[j])) j++;
+      if (j === i + 1) { put(s.slice(i, i + 2)); i += 2; continue; }      // \% \\ \{ …
+      const name = s.slice(i + 1, j);
+      let k = j;
+      if (name === 'begin') {
+        const m = /^\s*\{([A-Za-z@]+\*?)\}/.exec(s.slice(j, j + 60));
+        if (m && _ipHas(_IP_DOCX_VERB_ENVS, m[1])) {
+          const close = '\\end{' + m[1] + '}', e = s.indexOf(close, j + m[0].length);
+          k = e < 0 ? n : e + close.length;
+          put(s.slice(i, k)); i = k; continue;
+        }
+      } else if (_ipHas(_IP_DOCX_VERB_CMDS, name)) {
+        if (s[k] === '*') k++;
+        while (k < n && (s[k] === ' ' || s[k] === '\t')) k++;
+        if (s[k] === '[') { const e = s.indexOf(']', k); if (e > 0) k = e + 1; }
+        if (name === 'mintinline' && s[k] === '{') k = groupEnd(k);          // the language
+        if (s[k] === '{') k = groupEnd(k);
+        else if (k < n && !/[\sA-Za-z]/.test(s[k])) { const e = s.indexOf(s[k], k + 1); k = e < 0 ? n : e + 1; }
+        put(s.slice(i, k)); i = k; continue;
+      } else if (_ipHas(_IP_DOCX_URL_CMDS, name)) {
+        while (k < n && (s[k] === ' ' || s[k] === '\t')) k++;
+        if (s[k] === '{') { k = groupEnd(k); put(s.slice(i, k)); i = k; continue; }
+      }
+      put(s.slice(i, j)); i = j; continue;
+    }
+    if (c === '%') {
+      let e = s.indexOf('\n', i); if (e < 0) e = n;
+      if (lines) {
+        ws = '';                                                           // the blanks before the comment go
+        const lineStart = out.length === 0 || last === '\n';
+        i = lineStart && e < n ? e + 1 : e;                                  // a comment-only line goes with its break
+        continue;
+      }
+      i = e;
+      if (i < n) { i++; while (i < n && (s[i] === ' ' || s[i] === '\t')) i++; }  // … with the break and the next line's indent
+      continue;
+    }
+    if (c === ' ' || c === '\t') { ws += c; i++; continue; }
+    put(c); i++;
+  }
+  out.push(ws);
+  return out.join('');
+}
+
 function _ipStripMathComments(s) {
   s = String(s);
   if (s.indexOf('%') < 0) return s;
@@ -7998,7 +8837,7 @@ function _ipPushMath(ctx, b, m, o, line) {
   ctx.stats.equations++;
   if (display) ctx.stats.displayEquations++;
   const run = { t: 'eqimg', latex: latex, display: display };
-  if (ctx.docx && display) run.src = { kind: m.kind, env: m.env || null, raw: m.latex };   // R209: rows, \label, \tag
+  if (ctx.docx && display) run.src = { kind: m.kind, env: m.env || null, raw: m.latex, line: line || o.line || 0 };   // R209: rows, \label, \tag (R260d: + line)
   b.pushRun(run);
 }
 
@@ -11851,10 +12690,34 @@ function _lfxCanonJoin(a, b) {
   function Writer(doc) {
     this.doc = doc || { blocks: [] };
     this.paper = PAPER[this.doc.paper] || PAPER.letter;
-    this.footnotes = [];
+    this.footnotes = []; this.footnoteBlank = []; this.footnoteMark = [];
     this.bmId = 0;
     this.stats = { paragraphs: 0, equations: 0, seqFields: 0, refFields: 0, footnotes: 0, bookmarks: 0, tables: 0 };
+    this.media = Object.create(null); this.mediaList = []; this.drawId = 0; this.inNote = false;   // R260 item 7: images
   }
+
+  /**
+   * R260 item 7: an inline picture. r = { t:'img', media (key into doc.media: { ext: 'png'|'jpeg', bytes }), cx, cy (EMU) }
+   * (R260b: the bytes live in doc.media, never on the run).
+   * One word/media part per file (a figure used twice is stored once); namespaces are declared on the drawing, so a
+   * document without images is byte-for-byte what it was. In a footnote (its part has no image relationships) the
+   * placeholder text is written instead.
+   */
+  Writer.prototype.image = function (r) {
+    var base = String(r.media || '').replace(/^.*\//, '');
+    var src = this.doc.media && Object.prototype.hasOwnProperty.call(this.doc.media, r.media) ? this.doc.media[r.media] : null;
+    if (this.inNote || !src) { this.stats.imagesAsText = (this.stats.imagesAsText || 0) + 1; return this.text('[Image: ' + base + ' — insert here]', '<w:b/>'); }
+    var m = this.media[r.media];
+    if (!m) { var n = this.mediaList.length + 1; m = this.media[r.media] = { rid: 'rIdImg' + n, part: 'media/image' + n + '.' + src.ext, ext: src.ext, bytes: src.bytes }; this.mediaList.push(m); }
+    var id = ++this.drawId; this.stats.images = (this.stats.images || 0) + 1;
+    var A = 'http://schemas.openxmlformats.org/drawingml/2006/main', PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+    return '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0">' +
+      '<wp:extent cx="' + r.cx + '" cy="' + r.cy + '"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="' + id + '" name="Picture ' + id + '" descr="' + attrEsc(base) + '"/>' +
+      '<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="' + A + '" noChangeAspect="1"/></wp:cNvGraphicFramePr>' +
+      '<a:graphic xmlns:a="' + A + '"><a:graphicData uri="' + PIC + '"><pic:pic xmlns:pic="' + PIC + '"><pic:nvPicPr><pic:cNvPr id="' + id + '" name="' + attrEsc(base) + '"/><pic:cNvPicPr/></pic:nvPicPr>' +
+      '<pic:blipFill><a:blip r:embed="' + m.rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+      '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + r.cx + '" cy="' + r.cy + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+  };
 
   Writer.prototype.text = function (s, rpr) {
     return '<w:r>' + (rpr ? '<w:rPr>' + rpr + '</w:rPr>' : '') + '<w:t xml:space="preserve">' + esc(s) + '</w:t></w:r>';
@@ -11867,7 +12730,7 @@ function _lfxCanonJoin(a, b) {
       '<w:r>' + p + '<w:fldChar w:fldCharType="separate"/></w:r>' + this.text(cached, rpr || null) +
       '<w:r>' + p + '<w:fldChar w:fldCharType="end"/></w:r>';
   };
-  function runRpr(r) { return (r.b ? '<w:b/>' : '') + (r.i ? '<w:i/>' : (r.ni ? '<w:i w:val="0"/>' : '')); }
+  function runRpr(r) { return (r.b ? '<w:b/>' : '') + (r.i ? '<w:i/>' : (r.ni ? '<w:i w:val="0"/>' : '')) + (r.sup ? '<w:vertAlign w:val="superscript"/>' : ''); }   // R260g: + a \footref field
   Writer.prototype.bookmark = function (name, inner) {
     var id = ++this.bmId; this.stats.bookmarks++;
     return '<w:bookmarkStart w:id="' + id + '" w:name="' + attrEsc(name) + '"/>' + inner + '<w:bookmarkEnd w:id="' + id + '"/>';
@@ -11898,11 +12761,21 @@ function _lfxCanonJoin(a, b) {
       else if (r.t === 'bm') out += self.bookmark(r.name, self.runs(r.runs));
       else if (r.t === 'link') { self.stats.links = (self.stats.links || 0) + 1; out += '<w:hyperlink w:anchor="' + attrEsc(r.anchor) + '" w:history="1">' + self.runs(r.runs) + '</w:hyperlink>'; }
       else if (r.t === 'br') out += '<w:r><w:br/></w:r>';
+      else if (r.t === 'pagebr') out += '<w:r><w:br w:type="page"/></w:r>';   // R260l F5b: the end of a thesis title page
+      else if (r.t === 'img') out += self.image(r);
       else if (r.t === 'fn') {
         var id = self.footnotes.length + 1;
         self.footnotes.push(r.runs || []);
+        self.footnoteBlank[id] = !!r.blank;
+        if (r.mark) self.footnoteMark[id] = r.mark;
         self.stats.footnotes++;
-        out += '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="' + id + '"/></w:r>';
+        // R260l: a minipage footnote (epigraph text): LaTeX's own mark ("a"), a custom mark Word does not count
+        if (r.mark) { out += '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="' + id + '"/><w:t>' + esc(r.mark) + '</w:t></w:r>'; return; }
+        // R260g: a note with no mark (\blfootnote): a custom mark (not counted in the automatic numbers) that is a zero-width
+        // space in the same run, as Word writes a custom mark. Without the mark text LibreOffice numbers the note itself
+        // ("1This work is licensed…", the next real note became 2)
+        out += r.blank ? '<w:r><w:footnoteReference w:customMarkFollows="1" w:id="' + id + '"/><w:t>​</w:t></w:r>'
+          : '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="' + id + '"/></w:r>';
       }
     });
     return out;
@@ -11938,7 +12811,7 @@ function _lfxCanonJoin(a, b) {
     var bd = function (side, x) { return x ? '<w:' + side + ' w:val="single" w:sz="' + x.sz + '" w:space="0" w:color="000000"/>' : '<w:' + side + ' w:val="nil"/>'; };
     var grid = (b.cols || []).map(function (c) { return '<w:gridCol w:w="' + c.w + '"/>'; }).join('');
     var rows = (b.rows || []).map(function (row) {
-      return '<w:tr>' + row.cells.map(function (c) {
+      return '<w:tr>' + (row.header ? '<w:trPr><w:tblHeader/></w:trPr>' : '') + row.cells.map(function (c) {   // R260 D-3: repeated header row
         var w = 0, ci = c.col || 0; for (var k = 0; k < (c.span || 1); k++) w += (b.cols[ci + k] || { w: 1000 }).w;
         var tcPr = '<w:tcW w:w="' + w + '" w:type="dxa"/>' + ((c.span || 1) > 1 ? '<w:gridSpan w:val="' + c.span + '"/>' : '') +
           (c.vmerge === 'restart' ? '<w:vMerge w:val="restart"/>' : c.vmerge === 'continue' ? '<w:vMerge/>' : '') +
@@ -11957,12 +12830,33 @@ function _lfxCanonJoin(a, b) {
   Writer.prototype.block = function (b) {
     var self = this;
     // R210: \tableofcontents → a Word TOC field (headings 1-3); Word fills it on the first field update
-    if (b.t === 'toc') return this.para('<w:pStyle w:val="HeadingU1"/>', this.text('Contents')) +
+    // R260q: in a chapter class the contents and the lists open a page as \chapter* does
+    var chapTop = this.doc.layout && this.doc.layout.chapters ? this.para('<w:pStyle w:val="ChapterTop"/>', '') : '';
+    if (b.t === 'toc') return chapTop + this.para('<w:pStyle w:val="HeadingU1"/>', this.text('Contents')) +
       this.para('', '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r>' +
         '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' + this.text('Right-click and choose Update Field to build the table of contents.', '<w:i/>') + '<w:r><w:fldChar w:fldCharType="end"/></w:r>');
+    // R260l: \listoffigures / \listoftables — Word's table of figures over the SEQ fields of that kind (or its caption style)
+    if (b.t === 'lof') return chapTop + this.para('<w:pStyle w:val="HeadingU1"/>', this.runs(b.title)) +
+      this.para('', '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\h \\z ' +
+        (b.tstyle ? '\\t "' + attrEsc(b.tstyle) + ',1"' : '\\c "' + attrEsc(b.seq) + '"') + ' </w:instrText></w:r>' +
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' + this.text('Right-click and choose Update Field to build the ' +
+          (b.kind === 'figure' ? 'list of figures.' : b.kind === 'table' ? 'list of tables.' : 'list.'), '<w:i/>') + '<w:r><w:fldChar w:fldCharType="end"/></w:r>');
+    // R260l: an epigraph block — indented from the left to its width (indW: { f: fraction of the text width } | { tw }),
+    // the rule under the text as a bottom border (rule in pt; Word's border width is in eighths of a point)
+    var ind = b.ind;
+    if (b.indW) ind = Math.max(0, b.indW.f !== undefined ? Math.round(this.paper.text * (1 - Math.min(1, b.indW.f))) : this.paper.text - b.indW.tw);
+    // R260q: a chapter opening — the new page and the 50 pt above the heading are an empty "Chapter top" paragraph of that
+    // exact height (Word drops a heading's own space-before at the top of a page)
+    if (b.t === 'p' && !b.chapterTop && this.doc.layout && this.doc.layout.chapters && /^HeadingU?1$/.test(b.style || '')) {
+      return this.para('<w:pStyle w:val="ChapterTop"/>', '') + this.block(Object.assign({}, b, { chapterTop: true }));
+    }
     if (b.t === 'p') return this.para((b.style ? '<w:pStyle w:val="' + b.style + '"/>' : '') +
       (b.numPr ? '<w:numPr><w:ilvl w:val="' + b.numPr.ilvl + '"/><w:numId w:val="' + b.numPr.numId + '"/></w:numPr>' : '') +
-      (b.ind ? '<w:ind w:left="' + b.ind + '"/>' : '') +
+      (b.rule ? '<w:pBdr><w:bottom w:val="single" w:sz="' + Math.max(2, Math.min(96, Math.round(b.rule * 8))) + '" w:space="4" w:color="000000"/></w:pBdr>' : '') +
+      // R260q: a body \doublespacing / spacing environment — body text only (the styles setspace leaves single keep theirs)
+      (b.line && (LINE_SINGLE[b.line.kind] || LINE_SINGLE.setspace).indexOf(b.style || 'Normal') < 0 && !/^(CaptionFigure|CaptionTable|AuthorName|AuthorNote|TitleRight)/.test(b.style || '') ?
+        '<w:spacing w:line="' + lineTw(b.line.s) + '" w:lineRule="auto"/>' : '') +
+      (ind ? '<w:ind w:left="' + ind + '"/>' : '') +
       (b.jc ? '<w:jc w:val="' + b.jc + '"/>' : ''), this.runs(b.runs));
     if (b.t === 'eq') return b.num ? this.tabbedEq(b.omml, b.num) : this.centeredEq(b.omml);
     if (b.t === 'tbl') return this.table(b);
@@ -12020,16 +12914,34 @@ function _lfxCanonJoin(a, b) {
 
   Writer.prototype.footnotesXml = function () {
     var self = this;
+    this.inNote = true;
     var notes = this.footnotes.map(function (runs, k) {
       return '<w:footnote w:id="' + (k + 1) + '"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>' +
-        '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r>' + self.text(' ') + self.runs(runs) + '</w:p></w:footnote>';
+        (self.footnoteBlank[k + 1] ? '' : self.footnoteMark[k + 1] ? '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:t>' + esc(self.footnoteMark[k + 1]) + '</w:t></w:r>' + self.text(' ')
+          : '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r>' + self.text(' ')) + self.runs(runs) + '</w:p></w:footnote>';
     }).join('');
     return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:footnotes ' + NS + '>' +
       '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>' +
       '<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>' + notes + '</w:footnotes>';
   };
 
-  function stylesXml() {
+  // R260q: the paragraph styles that keep single spacing under a manuscript's \doublespacing — setspace leaves floats
+  // (captions, tables), footnotes and the title alone; \linespread / \baselinestretch ('raw') stretch those too
+  var LINE_SINGLE = { setspace: ['Title', 'Caption', 'TableText', 'Authors', 'FootnoteText', 'SourceCode', 'FigureImage', 'FigurePlaceholder', 'PreviewEnd'],
+    raw: ['SourceCode', 'FigureImage', 'FigurePlaceholder', 'PreviewEnd'] };
+  var LINE_SINGLE_TW = 264;        // the document default (pPrDefault) — single spacing
+  function lineTw(s) { return Math.round(LINE_SINGLE_TW * s); }
+  // set w:line on a pPr's <w:spacing> (or add one)
+  function withLine(ppr, line) {
+    var a = ' w:line="' + line + '" w:lineRule="auto"';
+    if (/<w:spacing\b/.test(ppr)) return ppr.replace(/<w:spacing\b([^>]*?)\s*\/>/, function (m, at) { return '<w:spacing' + at.replace(/\s*w:line(?:Rule)?="[^"]*"/g, '') + a + '/>'; });
+    return ppr + '<w:spacing' + a + '/>';
+  }
+  function stylesXml(layout) {
+    layout = layout || {};
+    var ln = layout.line, single = ln ? LINE_SINGLE[ln.kind] || LINE_SINGLE.setspace : [];
+    // R260q: chapter openings as report.cls — a new page, 50 pt above, 40 pt below, \Huge bold (25 pt in our 11 pt body)
+    var CHAP = '<w:keepNext/><w:spacing w:before="0" w:after="800"/>';
     // R222: the children of w:pPr in the order CT_PPrBase requires (ECMA-376 XSD: 600 errors on 150 files — <w:jc>
     // before <w:spacing> in Title / Caption / Authors, <w:ind> before <w:spacing> in Bibliography …)
     var PPR_ORDER = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers',
@@ -12043,6 +12955,10 @@ function _lfxCanonJoin(a, b) {
       return parts.sort(function (a, b) { return (PPR_ORDER.indexOf(a.name) - PPR_ORDER.indexOf(b.name)) || (a.at - b.at); }).map(function (p) { return p.xml; }).join('');
     };
     var st = function (id, name, ppr, rpr, type, extra) {
+      if (layout.chapters && (id === 'Heading1' || id === 'HeadingU1')) { ppr = CHAP + (id === 'Heading1' ? '<w:outlineLvl w:val="0"/>' : ''); rpr = '<w:b/><w:sz w:val="50"/>'; }
+      if (ln && id === 'Normal') ppr = withLine(ppr || '', lineTw(ln.s));
+      else if (ln && id === 'TableText' && ln.kind === 'raw') ppr = withLine(ppr, Math.round(240 * ln.s));
+      else if (ln && single.indexOf(id) >= 0 && id !== 'TableText') ppr = withLine(ppr || '', LINE_SINGLE_TW);
       return '<w:style w:type="' + (type || 'paragraph') + '" w:styleId="' + id + '"><w:name w:val="' + name + '"/>' + (extra || '') +
         (ppr ? '<w:pPr>' + orderPPr(ppr) + '</w:pPr>' : '') + (rpr ? '<w:rPr>' + rpr + '</w:rPr>' : '') + '</w:style>';
     };
@@ -12062,7 +12978,14 @@ function _lfxCanonJoin(a, b) {
       st('HeadingU2', 'Heading 2 unnumbered', '<w:keepNext/><w:spacing w:before="200" w:after="100"/>', '<w:b/><w:sz w:val="24"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       st('HeadingU3', 'Heading 3 unnumbered', '<w:keepNext/><w:spacing w:before="160" w:after="80"/>', '<w:b/><w:i/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       st('HeadingU4', 'Heading 4 unnumbered', '<w:keepNext/><w:spacing w:before="120" w:after="60"/>', '<w:i/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
+      (layout.chapters ? st('ChapterTop', 'Chapter top', '<w:keepNext/><w:pageBreakBefore/><w:spacing w:before="0" w:after="0" w:line="1000" w:lineRule="exact"/>', '<w:sz w:val="2"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') : '') +
       st('Caption', 'caption', '<w:jc w:val="center"/><w:spacing w:before="60" w:after="200"/>', '<w:sz w:val="20"/>', 'paragraph', '<w:basedOn w:val="Normal"/><w:qFormat/>') +
+      // R260l: the captions a list of figures / tables reads by style when their numbers are text (look = Caption)
+      st('CaptionFigure', 'Caption Figure', '', '', 'paragraph', '<w:basedOn w:val="Caption"/>') +
+      st('CaptionTable', 'Caption Table', '', '', 'paragraph', '<w:basedOn w:val="Caption"/>') +
+      // R260l: epigraph.sty — \small text, the source right-aligned under the rule
+      st('Epigraph', 'Epigraph', '<w:spacing w:before="120" w:after="60"/>', '<w:sz w:val="20"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
+      st('EpigraphSource', 'Epigraph source', '<w:jc w:val="right"/><w:spacing w:after="240"/>', '<w:sz w:val="20"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       st('SourceCode', 'Source code', '<w:spacing w:after="0"/>', '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="18"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       // R210: amsthm theorem styles — plain (italic body), definition and remark (upright body), proof
       st('TheoremPlain', 'Theorem (plain)', '<w:spacing w:before="120" w:after="120"/>', '<w:i/>', 'paragraph', '<w:basedOn w:val="Normal"/><w:qFormat/>') +
@@ -12071,7 +12994,17 @@ function _lfxCanonJoin(a, b) {
       st('Proof', 'Proof', '<w:spacing w:before="60" w:after="120"/>', '', 'paragraph', '<w:basedOn w:val="Normal"/><w:qFormat/>') +
       st('TableText', 'Table text', '<w:spacing w:before="20" w:after="20" w:line="240" w:lineRule="auto"/>', '<w:sz w:val="20"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       st('Authors', 'Authors', '<w:jc w:val="center"/><w:spacing w:after="120"/>', '', 'paragraph', '<w:basedOn w:val="Normal"/>') +
+      // R260l F5b: a thesis title page as the class prints it — the author larger, previous degrees tight under it,
+      // the department / thesis date block right-aligned with no gap between its lines
+      st('AuthorName', 'Author name', '<w:spacing w:before="120" w:after="40"/>', '<w:sz w:val="28"/>', 'paragraph', '<w:basedOn w:val="Authors"/>') +
+      st('AuthorNote', 'Author note', '<w:spacing w:before="0" w:after="120"/>', '', 'paragraph', '<w:basedOn w:val="Authors"/>') +
+      st('TitleRightFirst', 'Title right', '<w:jc w:val="right"/><w:spacing w:before="240" w:after="0"/>', '', 'paragraph', '<w:basedOn w:val="Authors"/>') +
+      st('TitleRight', 'Title right next', '<w:jc w:val="right"/><w:spacing w:before="0" w:after="0"/>', '', 'paragraph', '<w:basedOn w:val="Authors"/>') +
+      st('TitleRightLast', 'Title right last', '<w:jc w:val="right"/><w:spacing w:before="0" w:after="0"/>', '', 'paragraph', '<w:basedOn w:val="Authors"/>') +
+      st('TitleRightOnly', 'Title right single', '<w:jc w:val="right"/><w:spacing w:before="240" w:after="0"/>', '', 'paragraph', '<w:basedOn w:val="Authors"/>') +
       // R210: a figure the browser converter cannot embed yet (P2): a grey box where it goes
+      // R260 item 7: an inserted figure (centred, kept with its caption)
+      st('FigureImage', 'Figure', '<w:keepNext/><w:spacing w:before="120" w:after="60"/><w:jc w:val="center"/>', '', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       st('FigurePlaceholder', 'Figure placeholder', '<w:pBdr><w:top w:val="dashed" w:sz="8" w:space="8" w:color="7F7F7F"/><w:left w:val="dashed" w:sz="8" w:space="8" w:color="7F7F7F"/><w:bottom w:val="dashed" w:sz="8" w:space="8" w:color="7F7F7F"/><w:right w:val="dashed" w:sz="8" w:space="8" w:color="7F7F7F"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/><w:spacing w:before="240" w:after="120" w:line="720" w:lineRule="atLeast"/><w:jc w:val="center"/>', '<w:color w:val="595959"/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
       // R213: the free preview's end box
       st('PreviewEnd', 'Preview end', '<w:pBdr><w:top w:val="single" w:sz="12" w:space="6" w:color="2F5597"/><w:left w:val="single" w:sz="12" w:space="6" w:color="2F5597"/><w:bottom w:val="single" w:sz="12" w:space="6" w:color="2F5597"/><w:right w:val="single" w:sz="12" w:space="6" w:color="2F5597"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="EAF0FA"/><w:spacing w:before="360" w:after="360"/><w:jc w:val="center"/>', '<w:b/>', 'paragraph', '<w:basedOn w:val="Normal"/>') +
@@ -12087,9 +13020,14 @@ function _lfxCanonJoin(a, b) {
   function build(doc) {
     var w = new Writer(doc);
     var documentXml = w.documentXml();           // collects footnotes
+    var footnotesXml = w.footnotesXml();
+    // R260 item 7: images — their parts, relationships and content types (only when there are any)
+    var exts = {}; w.mediaList.forEach(function (m) { exts[m.ext] = 1; });
+    var imgTypes = Object.keys(exts).sort().map(function (e) { return '<Default Extension="' + e + '" ContentType="image/' + e + '"/>'; }).join('');
+    var imgRels = w.mediaList.map(function (m) { return '<Relationship Id="' + m.rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="' + m.part + '"/>'; }).join('');
     var parts = {
       '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' + imgTypes +
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
         '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
         '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' +
@@ -12103,16 +13041,17 @@ function _lfxCanonJoin(a, b) {
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
         '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>' +
         '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>' +
-        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>',
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>' + imgRels + '</Relationships>',
       'word/document.xml': documentXml,
-      'word/styles.xml': stylesXml(),
+      'word/styles.xml': stylesXml(doc.layout),
       'word/settings.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings ' + NS + '><w:defaultTabStop w:val="720"/>' +
         '<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><m:mathPr><m:mathFont m:val="Cambria Math"/><m:dispDef/></m:mathPr></w:settings>',
-      'word/footnotes.xml': w.footnotesXml(),
+      'word/footnotes.xml': footnotesXml,
       'word/numbering.xml': w.numberingXml(),
       'docProps/core.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +
         '<dc:title>' + esc(doc.title || '') + '</dc:title><dc:creator></dc:creator></cp:coreProperties>',
     };
+    w.mediaList.forEach(function (m) { parts['word/' + m.part] = m.bytes; });
     return { parts: parts, stats: w.stats };
   }
 
@@ -12129,7 +13068,7 @@ function _lfxCanonJoin(a, b) {
  * convertCore(tex, deps, opts) → { blocks, report, stats, labelOf, targets, warnings, res }
  *   tex   — the main .tex source (string)
  *   deps  — { importParseTex, OmmlEngine } (the bundle's own)
- *   opts  — reserved (R210 items 2-4 add paper, liveFields, bibStyle)
+ *   opts  — { liveFields (default true; false = SEQ / REF fields written as their numbers, R260 D-1), onProgress }
  * Every number is ours: a LaTeX counter model over the docx-mode IR (see the R209 header kept below); the .aux is never read.
  */
 (function (root, factory) {
@@ -12149,6 +13088,44 @@ function _lfxCanonJoin(a, b) {
     }
     return out;
   }
+  /**
+   * R260q: the line spacing a preamble / class file sets at its top level (not inside a definition or option) — the last
+   * one wins → { v: 'double' | 'onehalf' | 'single' | stretch, kind: 'setspace' | 'raw' } or null. Comments already gone.
+   */
+  function spacingScan(t) {
+    const re = /\\(doublespacing|onehalfspacing|singlespacing)(?![A-Za-z])|\\(setstretch|linespread)\s*\{\s*(\d*\.?\d+)\s*\}|\\(?:renewcommand\s*\{?\s*\\baselinestretch\s*\}?|def\s*\\baselinestretch)\s*\{\s*(\d*\.?\d+|\\[A-Za-z@]+)\s*\}|\\(?:usepackage|RequirePackage)\s*\[([^\]]*)\]\s*\{\s*setspace\s*\}|\\(?:def\s*\\([A-Za-z@]+)|(?:re)?newcommand\s*\{?\s*\\([A-Za-z@]+)\s*\}?)\s*\{\s*(\d*\.?\d+)\s*\}/g;
+    let m, last = null, d = 0, at = 0, ifd = 0, prevWord = '';
+    const num = Object.create(null);          // top-level \def\mystretch{1.5}: a number macro
+    while ((m = re.exec(t))) {
+      // brace depth, and the depth of top-level \if… \fi (IEEEtran's draft mode, acmart's review mode: a setting under a
+      // condition is not the plain one — left as today)
+      for (; at < m.index; at++) {
+        const c = t[at];
+        if (c === '\\') {
+          const w = /^[A-Za-z@]+/.exec(t.slice(at + 1, at + 40));
+          if (!w) { at++; continue; }
+          if (d === 0) {
+            if (w[0] === 'fi') ifd = Math.max(0, ifd - 1);
+            else if (/^if/.test(w[0]) && !/^(newif|let|def|gdef|global)$/.test(prevWord)) ifd++;
+          }
+          prevWord = w[0]; at += w[0].length; continue;
+        }
+        if (c === '{') d++; else if (c === '}') d = Math.max(0, d - 1);
+      }
+      at = re.lastIndex; prevWord = '';
+      if (d > 0 || ifd > 0) continue;
+      if (m[1]) last = { v: m[1].replace(/spacing$/, ''), kind: 'setspace' };
+      else if (m[2]) last = { v: parseFloat(m[3]), kind: m[2] === 'setstretch' ? 'setspace' : 'raw' };
+      else if (m[4] && m[4][0] === '\\') {
+        // mitthesis.cls: \def\mystretch{1.5} … \def\baselinestretch{\mystretch} — the macro's top-level number before it
+        // (not its \DeclareOption{singlespace}{\def\mystretch{1}})
+        if (num[m[4].slice(1)] !== undefined) last = { v: num[m[4].slice(1)], kind: 'raw' };
+      } else if (m[4]) last = { v: parseFloat(m[4]), kind: 'raw' };
+      else if (m[5] !== undefined) { const o = /(double|onehalf|single)spacing/.exec(m[5]); if (o) last = { v: o[1], kind: 'setspace' }; }
+      else num[m[6] || m[7]] = parseFloat(m[8]);
+    }
+    return last;
+  }
   function convertCore(texIn, deps, opts) {
   opts = opts || {};
   const tex0 = String(texIn == null ? '' : texIn).replace(/\r\n?/g, '\n');
@@ -12160,9 +13137,9 @@ function _lfxCanonJoin(a, b) {
     // R244 S2: … and a plain line break between them (\newtheorem{corollary}[theorem]⏎{Corollary}, 1609.00089: the parser
     // read no name and the corollary got its own counter). One line break only — a blank line would end the command.
     s = s.replace(/\\newtheorem\*?(?:\s*%[^\n]*\n|[ \t]*\n?[ \t]*\{[^{}\n]*\}|[ \t]*\n?[ \t]*\[[^\]\n]*\])+/g, (m) => m.replace(/[ \t]*%[^\n]*\n[ \t]*/g, '').replace(/([}\]])[ \t]*\n[ \t]*(?=[{[])/g, '$1'));   // … and between its arguments
-    const sibOf = {};   // R222: thmtools resolves a sibling of a sibling to the counter underneath (1801.00378 example → definition → theorem)
+    const sibOf = Object.create(null);   // R222: thmtools resolves a sibling of a sibling to the counter underneath (1801.00378 example → definition → theorem)
     s = s.replace(/\\declaretheorem\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}(?:\s*\[([^\]]*)\])?/g, (m, o1, envs, o2) => {
-      const o = {}; String((o1 || '') + ',' + (o2 || '')).split(',').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i).trim()] = kv.slice(i + 1).trim().replace(/^\{|\}$/g, ''); });
+      const o = Object.create(null); String((o1 || '') + ',' + (o2 || '')).split(',').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i).trim()] = kv.slice(i + 1).trim().replace(/^\{|\}$/g, ''); });
       return envs.split(',').map((e) => {
         e = e.trim(); const name = o.name || o.title || (e.charAt(0).toUpperCase() + e.slice(1));
         if (/^(no|false)$/.test(o.numbered || '')) return '\\newtheorem*{' + e + '}{' + name + '}';
@@ -12225,7 +13202,7 @@ function _lfxCanonJoin(a, b) {
   const reCmdEnv = new RegExp('\\\\(end)?(' + CMD_ENVS + ')(\\*?)(?![A-Za-z*])', 'g');
   const cmdForm = (code) => code.replace(reCmdEnv, (x, e, name, star) => (e ? '\\end{' : '\\begin{') + name + star + '}');
   function expandUserEnvs(s) {
-    const defs = {};
+    const defs = Object.create(null);
     const re = /\\(?:re)?newenvironment\*?\s*\{\s*([A-Za-z@]+\*?)\s*\}/g; let m;
     const cuts = [];
     while ((m = re.exec(s))) {
@@ -12293,12 +13270,12 @@ function _lfxCanonJoin(a, b) {
   function restatableBridge(s) {
     const clean = s.replace(/(^|[^\\])%[^\n]*/g, '$1');
     if (!/\\begin\s*\{restatable\*?\}/.test(clean)) return s;
-    const names = {};
+    const names = Object.create(null);
     const reN = /\\newtheorem\*?\s*\{([^}]+)\}\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g; let mm;
     while ((mm = reN.exec(clean))) names[mm[1].trim()] = mm[2].trim();
     const reD = /\\declaretheorem\s*(?:\[([^\]]*)\])?\s*\{([^}]+)\}/g;
     while ((mm = reD.exec(clean))) { const n = /name\s*=\s*\{?([^,}\]]+)/.exec(mm[1] || ''); names[mm[2].trim()] = n ? n[1].trim() : mm[2].trim().replace(/^./, (c) => c.toUpperCase()); }
-    const store = {}, out = []; let last = 0;
+    const store = Object.create(null), out = []; let last = 0;
     const re = /\\begin\s*\{(restatable\*?)\}\s*(?:\[((?:[^\][]|\[[^\]]*\])*)\])?\s*\{([^}]+)\}\s*\{([^}]+)\}/g; let m;
     while ((m = re.exec(s))) {
       const endRe = new RegExp('\\\\end\\s*\\{' + m[1].replace('*', '\\*') + '\\}', 'g'); endRe.lastIndex = re.lastIndex;
@@ -12319,7 +13296,7 @@ function _lfxCanonJoin(a, b) {
         .replace(/\\label\s*\{[^}]*\}/g, '');
       return '\n\n\\noindent\\textbf{' + nm + '~\\ref{' + d.key + '}' + (d.opt ? ' (' + d.opt + ')' : '') + '.} ' + body + '\n\n';
     }
-    const done = {};
+    const done = Object.create(null);
     const ks = Object.keys(store); if (!ks.length) return s;
     const reC = new RegExp('\\\\(' + ks.map((k) => k.replace(/[.*+?^${}()|[\]\\@]/g, '\\$&')).join('|') + ')(?![A-Za-z@])\\*?', 'g');
     return s.replace(reC, (x, k) => {
@@ -12365,7 +13342,7 @@ function _lfxCanonJoin(a, b) {
 
   function fnv(s) { let h = 0x811c9dc5; for (const b of utf8(s)) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); }
   // R222 review: two keys with the same 32-bit hash would share a bookmark — the second one is hashed again with a suffix
-  const bmNames = {}, bmTaken = {};
+  const bmNames = Object.create(null), bmTaken = Object.create(null);
   function bmName(prefix, key) {
     const id = prefix + '\x1f' + key; if (bmNames[id]) return bmNames[id];
     let nm = prefix + fnv(key), n = 1;
@@ -12389,15 +13366,31 @@ function _lfxCanonJoin(a, b) {
   const hasChapter = /^(book|report|amsbook|memoir|scrbook|scrreprt|svmono)$/.test(cls.trim()) || /\\chapter\*?\s*[{\[]/.test(all.slice(Math.max(0, docAt)));
   const revtex = /revtex|aps/.test(cls);
   report.cls = cls;
+  // R260q (user 11-27): the manuscript's line spacing — the preamble's (else the uploaded class file's) top-level setting,
+  // as a stretch of the class's font size (setspace: \doublespacing is 1.667 / 1.618 / 1.655 at 10 / 11 / 12 pt)
+  const ptm = /(?:^|[,\s=])(1[012])pt\b/.exec((/\\documentclass\s*\[([^\]]*)\]/.exec(pre) || [])[1] || '');
+  const ptsize = ptm ? +ptm[1] : 10;
+  const spaceOf = (sp) => {
+    if (!sp) return null;
+    const v = sp.v === 'double' ? { 10: 1.667, 11: 1.618, 12: 1.655 }[ptsize] : sp.v === 'onehalf' ? { 10: 1.25, 11: 1.213, 12: 1.241 }[ptsize] : sp.v === 'single' ? 1 : +sp.v;
+    return v > 0.5 && v < 4 ? { s: v, kind: sp.kind } : null;
+  };
+  const lineDoc = spaceOf(spacingScan(pre)) || spaceOf(opts && opts.classSpacing) || { s: 1, kind: 'setspace' };
+  // R260q: chapter openings as the class prints them (a new page, "Chapter N" over the title) — where there is a \chapter
+  const chapterLayout = hasChapter && /\\chapter\*?\s*[{\[]/.test(all.slice(Math.max(0, docAt)));
+  const nameOf = (n, d) => { const m = new RegExp('\\\\(?:renewcommand\\s*\\{?\\s*\\\\' + n + '\\s*\\}?|def\\s*\\\\' + n + ')\\s*\\{([^{}\\\\]*)\\}').exec(all); return m ? m[1].trim() : d; };
+  const chapterName = nameOf('chaptername', 'Chapter'), appendixName = nameOf('appendixname', 'Appendix');
+  let inAppendix = false;
+  const spStack = [lineDoc], lineAt = [];
   const HLEVEL = hasChapter ? { chapter: 1, section: 2, subsection: 3, subsubsection: 4 } : { section: 1, subsection: 2, subsubsection: 3 };
   let secnumdepth = hasChapter ? 2 : 3;
   { const m = /\\setcounter\s*\{secnumdepth\}\s*\{\s*(-?\d+)\s*\}/.exec(pre); if (m) secnumdepth = +m[1]; }
   const DEPTH = { part: -1, chapter: 0, section: 1, subsection: 2, subsubsection: 3, paragraph: 4, subparagraph: 5 };
 
-  const val = {};               // counter → value
-  const parentOf = {};          // counter → the counter that resets it (one is enough for SEQ \s)
-  const children = {};          // counter → Set of counters it resets
-  const theFmt = {};            // counter → pieces: 'lit' | { ctr, style } | { the }
+  const val = Object.create(null);               // counter → value
+  const parentOf = Object.create(null);          // counter → the counter that resets it (one is enough for SEQ \s)
+  const children = Object.create(null);          // counter → Set of counters it resets
+  const theFmt = Object.create(null);            // counter → pieces: 'lit' | { ctr, style } | { the }
   function addReset(c, p) { (children[p] = children[p] || new Set()).add(c); parentOf[c] = p; }
   const P = (ctr, style) => ({ ctr, style: style || 'arabic' });
   if (hasChapter) {
@@ -12421,11 +13414,11 @@ function _lfxCanonJoin(a, b) {
   if (/^mitthesis$/.test(cls.trim()) && hasChapter) theFmt.figure = [{ the: 'chapter' }, '-', P('figure')];
   // R222: floats the source declares — newfloat \DeclareFloatingEnvironment[name=…, within=…]{env} (by chapter in a
   // chapter class unless within=none: 2001.03780 suppfigure A.1) and float \newfloat{env}{place}{ext}[within]
-  const FLOATS = {};
+  const FLOATS = Object.create(null);
   {
     const re = /\\DeclareFloatingEnvironment\s*(?:\[([^\]]*)\])?\s*\{\s*([A-Za-z]+)\s*\}|\\newfloat\s*\{\s*([A-Za-z]+)\s*\}\s*\{[^}]*\}\s*\{[^}]*\}\s*(?:\[\s*([A-Za-z]+)\s*\])?/g; let m;
     while ((m = re.exec(pre))) {
-      const env = m[2] || m[3]; const o = {};
+      const env = m[2] || m[3]; const o = Object.create(null);
       String(m[1] || '').split(',').forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i).trim()] = kv.slice(i + 1).trim().replace(/^\{([\s\S]*)\}$/, '$1'); });
       let within = m[2] ? (o.within !== undefined ? (o.within === 'none' ? null : o.within) : hasChapter ? 'chapter' : null) : (m[4] || null);
       FLOATS[env] = { name: o.name || (env.charAt(0).toUpperCase() + env.slice(1)) };
@@ -12515,7 +13508,7 @@ function _lfxCanonJoin(a, b) {
     while ((m = re.exec(body))) addReset(m[1].trim(), m[2].trim());
   }
   report.model = { hasChapter, revtex, secnumdepth, theFmt: JSON.parse(JSON.stringify(theFmt)), parentOf: Object.assign({}, parentOf) };
-  const res = deps.importParseTex(tex, { docx: true });
+  const res = deps.importParseTex(tex, { docx: true, pageCmds: opts.pageCmds || null });
   const ir = res.ir;
   // R242 (R241-3, leader): an unknown command the parser kept as text in running text is a loss — dark red like ?? / ?
   // (users don't read the report). The parser's run is mono and starts with the command; Import's IR is unchanged.
@@ -12561,7 +13554,7 @@ function _lfxCanonJoin(a, b) {
   function noCut(from) { for (let k = from + 1; k < blocks.length; k++) blocks[k].noCut = true; }
   let subApp = null;              // R210: inside \begin{subappendices}
   function startAppendix() {
-    appendixPending = true; const top = hasChapter ? 'chapter' : 'section'; theFmt[top] = [P(top, 'Alph')];
+    appendixPending = true; inAppendix = true; const top = hasChapter ? 'chapter' : 'section'; theFmt[top] = [P(top, 'Alph')];
     val[top] = 0;   // R222: \appendix sets the counter to 0 at once — under a \section* it prints nothing (1201.0381 (.1))
     if (/^elsarticle$/.test(cls.trim()) && !hasChapter) {
       // R222: elsarticle.cls \appendix: \thesection = "Appendix A"; equations A.1 by section (from 0); figures / tables
@@ -12581,8 +13574,8 @@ function _lfxCanonJoin(a, b) {
   }
   const groupCur = [], thmCur = [];   // R222: \@currentlabel saved at a float / theorem start
   let subEq = null;              // R222: inside \begin{subequations}: { fmt, val } of the equation counter outside
-  const sub = {}, floatCaptioned = {};   // R210: subfigure letters and whether the current float already has its own caption
-  const refText = {};             // R210: heading counter → what \ref prints for its latest number
+  const sub = Object.create(null), floatCaptioned = Object.create(null);   // R210: subfigure letters and whether the current float already has its own caption
+  const refText = Object.create(null);             // R210: heading counter → what \ref prints for its latest number
   let listDepth = 0; const itemPath = [];
   const enumEnd = [];              // R242: the last number of the latest enumerate per depth (enumitem resume)
   const restartNext = new Set();   // counters set by hand: their next SEQ field restarts at the value (\r n)
@@ -12590,7 +13583,7 @@ function _lfxCanonJoin(a, b) {
   /** The printed number of counter c as runs: live SEQ fields where possible, else text. { runs, text, live } */
   // R222: Word's SEQ names ignore case — counters "lemma" and "Lemma" (1501.00326) would share one sequence: the second
   // spelling gets its own name
-  const seqNames = {}, seqTaken = {};
+  const seqNames = Object.create(null), seqTaken = Object.create(null);
   // R242 B1: heading counters whose latest number was written as text (no SEQ Hn field). A field that repeats one (\c)
   // or resets on one (\s n) would be renumbered by Word's update from the last LIVE heading (1206.0054: every appendix
   // A.n became E.n after Fields.Update()) — those are written as text too
@@ -12638,14 +13631,18 @@ function _lfxCanonJoin(a, b) {
 
   // ── targets / labels ─────────────────────────────────────────────────────────
   const targets = [];            // { runs (the bm run), kind, text }
-  const labelOf = {};            // key → target
+  const labelOf = Object.create(null);            // key → target
   let current = null;            // \@currentlabel
   function newTarget(kind, num) { const t = { kind, text: num.text, live: num.live, bm: { t: 'bm', name: '', runs: num.runs } }; targets.push(t); current = t; return t; }
   // a key defined twice: TeX's last \newlabel wins (R222, 1701.00305 search:choose = 10, not 8)
-  function addLabel(key) { if (!key) return; if (labelOf[key]) issue('label_duplicate'); if (current) labelOf[key] = current; else issue('label_no_target'); }
+  // R260h N3: a \label in a \blfootnote with nothing numbered before it labels an unnumbered note (LaTeX: an empty
+  // \@currentlabel) — references to it say so, not "the label does not exist"
+  const blankNoteLabels = Object.create(null); let inBlankNote = false;
+  let epiNotes = null;     // R260l: inside an epigraph's text — { n: minipage footnotes so far }
+  function addLabel(key) { if (!key) return; if (labelOf[key]) issue('label_duplicate'); if (current) labelOf[key] = current; else if (inBlankNote) blankNoteLabels[key] = 1; else issue('label_no_target'); }
 
   // ── bibliography (pass 0: every item, for forward citations) ────────────────
-  const bib = {}; let bibN = 0, bibAuthorYear = false;
+  const bib = Object.create(null); let bibN = 0, bibAuthorYear = false;
   const natbib = /\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bnatbib\b/.exec(pre);
   // R242 B8: revtex loads natbib in numeric mode (aps / aip journals; rmp is author-year): an author-year \bibitem label
   // is not printed — the item's number is, a plain label (S1) is (1806.00177 .aux: SCLD14 = 1, SGS+17s = S1)
@@ -12677,6 +13674,37 @@ function _lfxCanonJoin(a, b) {
   })(ir.blocks);
   // a class or style that loads natbib itself (ACL, ACM, elsarticle): the .bbl labels say author-year (R210)
   if (!bibAuthorYear && !natNumbers && bibN && ayLabels >= Math.max(1, 0.6 * bibN)) bibAuthorYear = true;
+  // R260 D-5: a list built from the .bib in a numeric style: its labels carry no author / year — the .bib's (\citeauthor, \textcite)
+  if (opts.bibMeta) for (const k in bib) { const mt = opts.bibMeta[k]; if (mt && !bib[k].short) { bib[k].short = mt.short; if (!bib[k].year) bib[k].year = mt.year; } }
+  const biblatexPkg = /\\usepackage\s*(?:\[([^\]]*)\])?\s*\{[^}]*\bbiblatex\b/.exec(pre), biblatex = !!biblatexPkg;
+  // R260 item 6: numeric citation form by package — superscript, sorted, compressed to ranges ("1–3"), as the package prints:
+  //   cite.sty: sorts and compresses by default (nosort / nocompress), [super] / overcite = superscript, "1,2" without space
+  //   natbib: [super] superscript, [sort] [compress] [sort&compress]
+  //   biblatex: \supercite always; \autocite when autocite=superscript or a superscript style (nature, chem-*); *-comp,
+  //   nature and chem-* styles sort and compress
+  const CITE = { sup: null, sort: false, compress: false };
+  {
+    const cp = /\\usepackage\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}/g; let m;
+    while ((m = cp.exec(pre))) {
+      const o = m[1] || '', names = m[2].split(',').map((x) => x.trim());
+      if (names.indexOf('cite') >= 0 || names.indexOf('overcite') >= 0 || names.indexOf('citesort') >= 0) {
+        CITE.sort = !/\bnosort\b/.test(o); CITE.compress = !/\bnocompress\b/.test(o);
+        if (/\b(super|superscript)\b/.test(o) || names.indexOf('overcite') >= 0) { CITE.sup = /^(cite|Cite)$/; CITE.listDot = true; }
+      }
+      if (names.indexOf('natbib') >= 0) {
+        if (/\bsuper\b/.test(o)) { CITE.sup = /^(cite|Cite|citep|Citep)$/; CITE.listDot = true; }
+        if (/\bsort\b|sort&compress/.test(o)) CITE.sort = true;
+        if (/\bcompress\b|sort&compress/.test(o)) CITE.compress = true;
+      }
+    }
+    if (biblatexPkg) {
+      const o = biblatexPkg[1] || '', st = ((/(?:^|,)\s*(?:cite)?style\s*=\s*([\w-]+)/.exec(o) || [])[1] || '').toLowerCase();
+      const supStyle = /^(nature|chem-acs|chem-angew|chem-biochem|science)$/.test(st) || /\bautocite\s*=\s*superscript\b/.test(o);
+      CITE.sup = supStyle ? /^(supercite|autocite|Autocite)$/ : /^supercite$/; if (supStyle) CITE.listDot = true;
+      if (/-comp$/.test(st) || /^(nature|chem-acs|chem-angew|chem-biochem|chem-rsc)$/.test(st)) { CITE.sort = true; CITE.compress = true; }
+      if (/\bsortcites\s*(=\s*true)?\b/.test(o)) CITE.sort = true;
+    }
+  }
   report.bib = { items: bibN, authorYear: bibAuthorYear };
   function bibLabel(e) {
     if (natNumbers && e.label && /\([^()]*\)/.test(e.label)) return String(e.n);   // natbib numbers: "Name(year)…" labels give way to the number
@@ -12710,10 +13738,10 @@ function _lfxCanonJoin(a, b) {
     (c && c.warnings || []).forEach((w) => { if (w.code === 'unknown_command' && w.cmd) unknownCmds[w.cmd] = (unknownCmds[w.cmd] || 0) + 1; });
     return c;
   };
-  const unknownCmds = {};
+  const unknownCmds = Object.create(null);
   const stats = { inlineEq: 0, displayEq: 0, refs: 0, refFields: 0, refUndefined: 0, cites: 0, citeKeys: 0, citeUnresolved: 0, footnotes: 0,
-    headingsNumbered: 0, theorems: 0, captions: 0, numberedRows: 0, rowFallback: 0, liveNumbers: 0, staticNumbers: 0, engineWarnings: 0 };
-  const notes = {};
+    headingsNumbered: 0, theorems: 0, captions: 0, numberedRows: 0, rowFallback: 0, liveNumbers: 0, staticNumbers: 0, engineWarnings: 0, tagCommands: 0 };
+  const notes = Object.create(null);
   {
     const bl = ir.blocks; const at = bl.findIndex((b) => b.t === 'heading' && b.level === 1 && b.runs && b.runs[0] && b.runs[0].s === 'Notes' && !b.docx);
     if (at >= 0) {
@@ -12724,10 +13752,10 @@ function _lfxCanonJoin(a, b) {
       bl.splice(at);
     }
   }
-  const usedNotes = {};
+  const usedNotes = Object.create(null);
   const pendingRefs = [];        // { run, key, cmd } resolved after the walk (forward references)
   let thmSlot = null;
-  const counterSlot = {};        // R210: \refstepcounter{c} targets waiting for their \the<c>            // the number runs waiting for the theorem lead's U+E012
+  const counterSlot = Object.create(null);        // R210: \refstepcounter{c} targets waiting for their \the<c>            // the number runs waiting for the theorem lead's U+E012
 
   function citeRuns(cmd, keys, pre_, post, line) {
     stats.cites++;
@@ -12770,8 +13798,33 @@ function _lfxCanonJoin(a, b) {
       else out.push(...body, ...(tail ? [{ t: 't', s: tail }] : []));
       return out;
     }
-    const body = []; es.forEach(([k, e], i) => { if (i) body.push({ t: 't', s: ', ' }); body.push(e ? link(k, bibLabel(e)) : { t: 't', s: '?', color: 'C00000' }); });
-    if (textual && natbib) {
+    // R260 D-5: numeric list, \citeauthor{k} / \citeyear{k}: the author / year (it printed the number), when known
+    if ((authorOnly || yearOnly) && es.every(([k, e]) => !e || (authorOnly ? e.short : e.year))) {
+      const r = []; es.forEach(([k, e], i) => { if (i) r.push({ t: 't', s: authorOnly ? ' and ' : ', ' }); r.push(e ? link(k, authorOnly ? e.short : e.year) : { t: 't', s: '?', color: 'C00000' }); });
+      return r;
+    }
+    // R260 item 6: sorted / compressed numbers ("1–3, 5") and the superscript form, as the citation package prints them
+    const sup = !textual && !!CITE.sup && CITE.sup.test(cmd) && cmd !== 'citenum';
+    const items = es.map(([k, e]) => ({ k, e, s: e ? bibLabel(e) : null }));
+    const numeric = items.every((x) => x.s !== null && /^\d+$/.test(x.s));
+    if (numeric && CITE.sort && items.length > 1) items.sort((a, b) => +a.s - +b.s);
+    const groups = [];
+    items.forEach((x) => { const g = groups[groups.length - 1]; if (numeric && CITE.compress && g && +x.s === +g[g.length - 1].s + 1) g.push(x); else groups.push([x]); });
+    const sep = sup ? ',' : ', ';
+    const body = [];
+    groups.forEach((g, i) => {
+      if (i) body.push({ t: 't', s: sep });
+      const one = (x) => x.e ? link(x.k, x.s) : { t: 't', s: '?', color: 'C00000' };
+      if (g.length >= 3) body.push(one(g[0]), { t: 't', s: '–' }, one(g[g.length - 1]));     // "1–3"; two in a row stay "1, 2"
+      else g.forEach((x, j) => { if (j) body.push({ t: 't', s: sep }); body.push(one(x)); });
+    });
+    if (sup) {
+      const r = [...body, ...(post ? [{ t: 't', s: ', ' + post }] : [])];
+      (function mark(rr) { rr.forEach((x) => { if (x.t === 't') x.sup = true; if (x.runs) mark(x.runs); }); })(r);
+      r.sup = true;
+      return r;
+    }
+    if (textual && (natbib || (biblatex && /^[tT]extcite$/.test(cmd)))) {   // R260 D-5: biblatex \textcite = "Lee [2]"
       const r = []; es.forEach(([k, e], i) => { if (i) r.push({ t: 't', s: ', ' }); r.push(e ? link(k, (e.short || k) + ' [' + bibLabel(e) + ']') : { t: 't', s: '?', color: 'C00000' }); });
       return r;
     }
@@ -12782,13 +13835,29 @@ function _lfxCanonJoin(a, b) {
   const REFNAME = { equation: 'Equation', section: 'Section', subsection: 'Section', subsubsection: 'Section', chapter: 'Chapter', figure: 'Figure', table: 'Table', algorithm: 'Algorithm', line: 'line' };   // R222: + algorithm, algorithm line
   function textRuns(s, attrs) {
     const out = [];
-    const re = /\uE010([LRCTBKNSAF])([^\uE011]*)\uE011|\uE012|\uE010D(\d+)\uE011/g; let last = 0, m;   // R222: D n = footnote n
+    const re = /\uE010([LRCTBKNSAFG])([^\uE011]*)\uE011|\uE012|\uE010D(\d+)(b?)\uE011/g; let last = 0, m;   // R222: D n = footnote n (R260g: D n b = \blfootnote); R260: G = an image
     while ((m = re.exec(s))) {
       if (m.index > last) out.push(Object.assign({ t: 't', s: s.slice(last, m.index) }, attrs));
       last = re.lastIndex;
       if (m[0] === '\uE012') { if (thmSlot) { out.push(Object.assign({ t: 't', s: ' ' }, attrs), thmSlot); thmSlot = null; } else issue('thm_slot_without_number'); continue; }
       if (m[3] !== undefined) {
-        if (notes[m[3]] && !usedNotes[m[3]]) {
+        if (notes[m[3]] && !usedNotes[m[3]] && m[4]) {
+          // R260g: \blfootnote — a note with no mark, the footnote counter untouched (a \label in it names no footnote)
+          usedNotes[m[3]] = 1; stats.footnotes++; stats.blankFootnotes = (stats.blankFootnotes || 0) + 1;
+          inBlankNote = true; const bn = runsOf(notes[m[3]]); inBlankNote = false;
+          out.push({ t: 'fn', blank: true, runs: bn });
+        }
+        else if (notes[m[3]] && !usedNotes[m[3]] && epiNotes) {
+          // R260l: a \footnote in an epigraph's text is a minipage footnote — marked a, b … (the mpfootnote counter of that
+          // box), the document's footnote counter untouched (1801.00427: every later note was one too high)
+          usedNotes[m[3]] = 1; stats.footnotes++;
+          const mk = String.fromCharCode(97 + (epiNotes.n++ % 26));
+          const saved = current;
+          const ft = newTarget('footnote', { runs: [], text: mk, live: false }); ft.noField = true;
+          out.push({ t: 'fn', mark: mk, runs: [ft.bm].concat(runsOf(notes[m[3]])) });
+          current = saved;
+        }
+        else if (notes[m[3]] && !usedNotes[m[3]]) {
           usedNotes[m[3]] = 1; stats.footnotes++;
           const saved = current; step('footnote');
           const ft = newTarget('footnote', { runs: [], text: numberRuns('footnote', { static: true }).text, live: false }); ft.noField = true;
@@ -12800,13 +13869,24 @@ function _lfxCanonJoin(a, b) {
         continue;
       }
       const kind = m[1], body = m[2].split('\x1f');
+      if (kind === 'G') {             // R260 item 7: an inline \includegraphics — the image, else the bold placeholder as before
+        const img = figureRun(body[0], body[1], body[2]);
+        out.push(img || Object.assign({ t: 't', s: placeholderText(body[0]) }, attrs || {}, { b: true }));
+        continue;
+      }
       if (kind === 'L') addLabel(body[0]);
       else if (kind === 'R') {
         stats.refs++;
         const cmd = body[0], key = body[1];
         const run = { t: 'refslot', cmd, key, attrs, line: +body[2] || 0 };
         pendingRefs.push(run); out.push(run);
-      } else if (kind === 'C') out.push(...citeRuns(body[0], body[1].split(',').map((k) => k.trim()).filter(Boolean), body[2], body[3], +body[4] || 0));
+      } else if (kind === 'C') {
+        const cr = citeRuns(body[0], body[1].split(',').map((k) => k.trim()).filter(Boolean), body[2], body[3], +body[4] || 0);
+        // R260 item 6: a superscript citation takes the space before it (cite.sty's \unskip): "trials ¹" → "trials¹"
+        const prev = out[out.length - 1];
+        if (cr.sup && prev && prev.t === 't' && /\s$/.test(prev.s)) prev.s = prev.s.replace(/\s+$/, '');
+        out.push(...cr);
+      }
       else if (kind === 'T') { /* theorem lead: the number arrives with U+E012 */ }
     else if (kind === 'K') {
       // \refstepcounter{c}: a numbered target (its number is printed where \the<c> stands); \stepcounter: count only
@@ -12836,7 +13916,11 @@ function _lfxCanonJoin(a, b) {
     }
       else if (kind === 'B') {
         const e = bib[body[0]];
-        if (e) out.push({ t: 'bm', name: bmBib(body[0]), runs: [Object.assign({ t: 't', s: bibAuthorYear ? '' : '[' + bibLabel(e) + '] ' }, attrs)] });
+        // R260 item 6: a superscript-citation list numbers its entries "1." (cite.sty / natbib [super] \@biblabel)
+        if (e) {
+          const lab = bibLabel(e), dot = CITE.listDot && /^\d+$/.test(lab);
+          out.push({ t: 'bm', name: bmBib(body[0]), runs: [Object.assign({ t: 't', s: bibAuthorYear ? '' : dot ? lab + '. ' : '[' + lab + '] ' }, attrs)] });
+        }
       }
     }
     if (last < s.length) out.push(Object.assign({ t: 't', s: s.slice(last) }, attrs));
@@ -12904,7 +13988,7 @@ function _lfxCanonJoin(a, b) {
     return rows.filter((r, k) => k < rows.length - 1 || r.replace(/\\(label|nonumber|notag)\s*(\{[^}]*\})?/g, '').replace(/^\s*\[[^\]]*\]/, '').trim() !== '');
   }
   // user macros that stand for \nonumber / \notag (\nn, 1201.2920) or number a starred row (\numberthis = \addtocounter{equation}{1}\tag{\theequation}, 2001.03780)
-  const NONUM = [], NUMTHIS = [], MACRO0 = {};   // R231: MACRO0 = no-argument user macros (for \tag text)
+  const NONUM = [], NUMTHIS = [], MACRO0 = Object.create(null);   // R231: MACRO0 = no-argument user macros (for \tag text)
   {
     const re = /\\(?:re|provide)?newcommand\*?\s*\{?\\([A-Za-z]+)\}?\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}|\\def\s*\\([A-Za-z]+)\s*\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}/g; let m;
     while ((m = re.exec(all))) {
@@ -12946,7 +14030,13 @@ function _lfxCanonJoin(a, b) {
     if (SHOWONLY && !tag && !starred && !nonum) return { numbered: labels.some((l) => REFD.has(l)), tag: null, tagStar: false, labels };
     return { numbered: !!tag || (!starred && !nonum), tag: tag ? tag.body : null, tagStar: !!(tag && tag.star), labels };
   }
+  // R260d: each row carries its display's source line (a \tag command left as written is reported with it)
   function sourceRows(src) {
+    const rows = sourceRows0(src);
+    if (rows && src.line) rows.forEach((r) => { r.line = src.line; });
+    return rows;
+  }
+  function sourceRows0(src) {
     if (!src) return null;
     const raw = stripC(src.raw || '');
     // R242 B4: \[ redefined as a numbered environment (\renewcommand{\[}{\begin{equation}\begin{aligned}}, 1706.00357) —
@@ -12963,9 +14053,26 @@ function _lfxCanonJoin(a, b) {
   // R231: a \tag is printed as pdflatex prints it — no-argument user macros expanded, text/font wrappers and sizes
   // dropped, accents as combining marks (2601.00155: IR_{\ntu} with \newcommand{\ntu}{\text{\textsf{\tiny NTU}}} → IR_NTU)
   const ACCENT = { tilde: '̃', hat: '̂', bar: '̄', vec: '⃗', dot: '̇', ddot: '̈', widetilde: '̃', widehat: '̂', overline: '̅' };
-  function tagText(tag) {
+  // R260d: math symbols in a tag print as their characters, from the OMML engine's tables (\tag{$\star$} → (⋆), as in
+  // the equation; 1209.0039); ' in math is a prime; a command still left is printed as written and reported with its line
+  const OT = (deps.OmmlEngine && deps.OmmlEngine.tables) || {};
+  const TAG_SYM = Object.assign(Object.create(null), { textasteriskcentered: '∗', textdagger: '†', textdaggerdbl: '‡', textsection: '§',
+    textparagraph: '¶', textbullet: '•', textperiodcentered: '·', textbar: '|', textbackslash: '\\', textasciitilde: '~', textasciicircum: '^',
+    qedhere: '' });   // \tag*{\qedhere} (2101.02546, 2401.00691): the proof's own ∎ follows the display
+  // R260e S1: own properties only — the tables are plain objects (\tag{\constructor} printed "function Object() …")
+  const own = (t, k) => !!t && Object.prototype.hasOwnProperty.call(t, k);
+  const tagSym = (name) => (own(OT.GREEK, name) ? OT.GREEK[name]
+    : own(OT.SYMBOLS, name) && typeof OT.SYMBOLS[name] === 'string' ? OT.SYMBOLS[name]
+    : own(OT.NARY, name) && OT.NARY[name] && typeof OT.NARY[name][0] === 'string' ? OT.NARY[name][0]   // R260e N1: \sum ∑
+    : TAG_SYM[name]);
+  function tagText(tag, line) {
+    // R260d: a line break in the tag (\shortstack{a \\ b}, 2601.05515) prints as a space — first (R260f: before the escape
+    // pass, which would read the second \ of "a\\{b}" as \{ and leak "a\{b")
+    let s = tag.replace(/\\\\/g, ' ');
+    // R260e N1: escaped \{ \} \$ are characters — kept out of the brace / math passes, put back at the end
+    s = s.replace(/\\([{}$])/g, (m, c) => (c === '{' ? '\u0001' : c === '}' ? '\u0002' : '\u0003'));
     // R244 S3: \tag{\ref{k}} (a restated theorem's equation) prints k's number, known by then
-    let s = tag.replace(/\\(?:eq)?ref\s*\{([^}]*)\}/g, (m, k) => { const t = labelOf[k.trim()]; return t ? t.text : '?'; });
+    s = s.replace(/\\(?:eq)?ref\s*\{([^}]*)\}/g, (m, k) => { const t = labelOf[k.trim()]; return t ? t.text : '?'; });
     for (let i = 0; i < 6; i++) {
       const before = s;
       s = s.replace(/\\([A-Za-z]+)(?![A-Za-z])\s*/g, (m, name) => MACRO0[name] !== undefined ? '{' + MACRO0[name] + '}' : m);
@@ -12973,21 +14080,28 @@ function _lfxCanonJoin(a, b) {
     }
     for (let i = 0; i < 6; i++) {
       const before = s;
-      s = s.replace(/\\(?:text|textsf|textrm|textbf|textit|textnormal|mathrm|mathsf|mathbf|mathit|mathcal|mathbb|mbox|operatorname|boldsymbol|bm|emph)\s*\{([^{}]*)\}/g, '$1');
+      s = s.replace(/\\(?:text|textsf|textrm|textbf|textit|textnormal|textup|textsl|textsc|texttt|mathrm|mathsf|mathbf|mathit|mathtt|mathcal|mathbb|mathfrak|mathscr|mbox|operatorname|boldsymbol|bm|emph|shortstack)\s*\{([^{}]*)\}/g, '$1');
       s = s.replace(/\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|rm|sf|bf|it|em|displaystyle|textstyle|scriptstyle)(?![A-Za-z])\s*/g, '');
       s = s.replace(/\\(tilde|hat|bar|vec|dot|ddot|widetilde|widehat|overline)\s*(?:\{([^{}]*)\}|([A-Za-z0-9]))/g, (m, a, g, c) => (g !== undefined ? g : c) + ACCENT[a]);
       if (s === before) break;
     }
-    s = s.replace(/\\[,;:!]/g, '').replace(/\\(?:relax|protect|ignorespaces)(?![A-Za-z])/g, '').replace(/[$]/g, '');
-    s = s.replace(/\\([A-Za-z]+)(?![A-Za-z])\s*/g, (m, name) => '\\' + name).replace(/\\([_#%&{}])/g, '$1');
-    s = s.replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+    s = s.replace(/\\[,;:!]/g, '').replace(/\\(?:relax|protect|ignorespaces)(?![A-Za-z])/g, '');
+    s = s.replace(/\$([^$]*)\$/g, (m, x) => x.replace(/'''/g, '‴').replace(/''/g, '″').replace(/'/g, '′')).replace(/[$]/g, '');
+    s = s.replace(/\\(?:quad|qquad)(?![A-Za-z])\s*/g, ' ');
+    s = s.replace(/\\([A-Za-z]+)(?![A-Za-z])\s*/g, (m, name) => {
+      const c = tagSym(name); if (c !== undefined) return c;
+      stats.tagCommands++; noteLine('tag_command', line, '\\' + name); return '\\' + name;
+    }).replace(/\\([_#%&{}])/g, '$1');
+    s = s.replace(/[{}]/g, '').replace(/\u0001/g, '{').replace(/\u0002/g, '}').replace(/\u0003/g, '$').replace(/\s+/g, ' ').trim();
     return s;
   }
   function eqNumber(r, opts) {
     if (r.tag !== null) {
-      const s = tagText(r.tag);
+      const s = tagText(r.tag, r.line);
       const t = newTarget('equation', { runs: [{ t: 't', s }], text: s, live: false }); stats.staticNumbers++;
-      return { runs: groupBm([t.bm]), paren: !r.tagStar, target: t };
+      // R260e N1: a tag that is only \qedhere prints nothing, starred or not (pdflatex: \tag{\qedhere} draws the box over
+      // a stray "(0)", \tag*{\qedhere} overflows TeX's input stack under amsthm) — the proof's own ∎ follows the display
+      return { runs: groupBm([t.bm]), paren: !r.tagStar && !(s === '' && /\\qedhere/.test(r.tag)), target: t };
     }
     step('equation');
     const n = numberRuns('equation', opts);
@@ -13054,10 +14168,26 @@ function _lfxCanonJoin(a, b) {
   }
 
   const blocks = [];
+  const blankWait = [];        // R260h N1: \blfootnote runs waiting for a body paragraph
+  const bodyPara = (b) => b.t === 'p' && !!b.runs && !/^(Heading|Title|Caption|TOC)/.test(b.style || '');
   function para(runs, style, jc) {
     let cur = [];
     if (!style && thmStack.length) style = STYLE_NAME[thmStack[thmStack.length - 1]];
-    const flush = () => { const rr = runsOf(cur); if (rr.some((r) => r.t !== 't' || r.s.trim())) blocks.push({ t: 'p', style, jc, runs: rr }); cur = []; };
+    const flush = () => {
+      const rr = runsOf(cur); cur = [];
+      if (!rr.some((r) => r.t !== 't' || r.s.trim())) return;
+      // R260g: a paragraph that is only a \blfootnote prints nothing in the PDF — the note goes to the end of the paragraph
+      // before it (else an empty paragraph, a blank line in Word). R260h N1: only a body paragraph — never a heading /
+      // title / caption (its text feeds the TOC and references); else the note waits for the next body paragraph's start
+      const prev = blocks[blocks.length - 1];
+      if (rr.every((r) => (r.t === 'fn' && r.blank) || (r.t === 't' && !r.s.trim()))) {
+        const fns = rr.filter((r) => r.t === 'fn');
+        if (prev && bodyPara(prev)) prev.runs.push(...fns); else blankWait.push(...fns);
+        return;
+      }
+      if (blankWait.length && bodyPara({ t: 'p', style, runs: rr })) { rr.unshift(...blankWait); blankWait.length = 0; }
+      blocks.push({ t: 'p', style, jc, runs: rr });
+    };
     (runs || []).forEach((r) => { if (r && r.t === 'eqimg' && r.display) { flush(); blocks.push(...displayBlock(r)); } else cur.push(r); });
     flush();
   }
@@ -13066,7 +14196,7 @@ function _lfxCanonJoin(a, b) {
   const DEF_STYLE = ['arabic', 'alph', 'roman', 'Alph'];
   function listLabel(b, depth, n) {
     const optS = (b.docx && b.docx.opt) || '';
-    const kv = {}; optS.split(/,(?![^{]*\})/).forEach((x) => { const i = x.indexOf('='); if (i > 0) kv[x.slice(0, i).trim()] = x.slice(i + 1).trim().replace(/^\{([\s\S]*)\}$/, '$1'); });
+    const kv = Object.create(null); optS.split(/,(?![^{]*\})/).forEach((x) => { const i = x.indexOf('='); if (i > 0) kv[x.slice(0, i).trim()] = x.slice(i + 1).trim().replace(/^\{([\s\S]*)\}$/, '$1'); });
     // (R222: `$` goes too — label=$($\alph*$)$ prints "(a)", 2501.01315)
     const star = (tpl) => { const m = /\\(arabic|alph|Alph|roman|Roman)\*/.exec(tpl); if (!m) return null; return { pre: tpl.slice(0, m.index).replace(/[{}$]/g, ''), style: m[1], post: tpl.slice(m.index + m[0].length).replace(/[{}$]/g, '') }; };
     if (kv.label) {                                   // enumitem: label=(\roman*) — ref defaults to the label
@@ -13097,6 +14227,54 @@ function _lfxCanonJoin(a, b) {
     const u = /^\s*([\d.]+)\s*(cm|mm|in|pt|em|ex|bp)/.exec(s || ''); if (!u) return null;
     const v = parseFloat(u[1]); return Math.round(v * ({ cm: 567, mm: 56.7, in: 1440, pt: 20, bp: 20, em: 220, ex: 100 })[u[2]]);
   }
+  // ── R260 item 7: figures — PNG / JPG from the upload (opts.resolveImage, the API's), else the placeholder as before ──
+  const EMU_TW = 635, FIG_TEXT_EMU = (opts.paper === 'a4' ? 9026 : 9360) * EMU_TW, FIG_TEXT_H = (opts.paper === 'a4' ? 9.69 : 9) * 914400;
+  const figs = report.figs = { inserted: 0, placeholders: [], notInserted: [], unreadable: [], tooLarge: [], tooManyPixels: [] };   // tooLarge: the archive row names them
+  // R260b: 100 megapixels — 400 MB decoded (RGBA); the corpus's largest figure is far below it, a scanned A4 page at
+  // 600 dpi is 35 MP, so only a broken or hostile file reaches it
+  const MAX_PIXELS = 100e6;
+  const media = Object.create(null);           // media key (the uploaded path) → { ext, bytes }: for the writer only
+  function lenEmu(spec, lwEmu) {             // a LaTeX length → EMU (\linewidth = the enclosing subfigure / minipage width)
+    const s = String(spec || '').trim();
+    const m = /^([-\d.]*)\s*\\(textwidth|linewidth|columnwidth|hsize|textheight)(?![A-Za-z])/.exec(s);
+    if (m) { const f = m[1] === '' ? 1 : parseFloat(m[1]); if (isNaN(f) || f <= 0) return null; return f * (m[2] === 'textheight' ? FIG_TEXT_H : m[2] === 'linewidth' ? lwEmu : FIG_TEXT_EMU); }
+    const u = /^([\d.]+)\s*(cm|mm|in|pt|bp|em|ex|px)\b/.exec(s); if (!u) return null;
+    const v = parseFloat(u[1]) * ({ cm: 360000, mm: 36000, in: 914400, pt: 12649, bp: 12700, em: 139700, ex: 63500, px: 9525 })[u[2]];
+    return v > 0 ? v : null;
+  }
+  const placeholderText = (file) => { const f = String(file || '').trim(); if (/^Image \d+$/.test(f)) return '[' + f + ' — insert here]'; const b = f.replace(/^.*[\/\\]/, ''); return '[Image: ' + (b || f) + ' — insert here]'; };
+  /** \includegraphics[gopt]{file} at line width lwSpec → an image run, or null (placeholder; the report says why) */
+  function figureRun(file, gopt, lwSpec) {
+    const R = opts.resolveImage ? opts.resolveImage(file) : null;
+    // R260b: an image over MAX_PIXELS is a placeholder (an 8 MB PNG may declare 60000 × 60000 px — decoded that is
+    // 14 GB of RGBA and Word stalls on it)
+    const huge = R && R.kind === 'img' && R.info && R.info.w * R.info.h > MAX_PIXELS;
+    if (!R || R.kind !== 'img' || !R.info || huge) {
+      // R260e S2: a target not in the upload that names a PDF / EPS / … file is a format we do not insert — the same
+      // figures_not_inserted row whether or not other images came (a loose fig1.pdf the page did not read)
+      const otherFmt = !R && /\.(pdf|eps|ps|svg|gif|bmp|tiff?|webp|mps)$/i.test(String(file || '').trim());
+      const list = huge ? figs.tooManyPixels : (R && R.kind === 'other') || otherFmt ? figs.notInserted : R && R.kind === 'img' ? figs.unreadable : R && R.kind === 'big' ? figs.tooLarge : figs.placeholders, nm = R ? R.name : file;
+      if (list.indexOf(nm) < 0) list.push(nm);
+      return null;
+    }
+    const lw = lwSpec ? (lenEmu(lwSpec, FIG_TEXT_EMU) || FIG_TEXT_EMU) : FIG_TEXT_EMU;
+    const o = Object.create(null);
+    String(gopt || '').split(/,(?![^{]*\})/).forEach((kv) => { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i).trim()] = kv.slice(i + 1).trim().replace(/^\{([\s\S]*)\}$/, '$1'); else if (kv.trim()) o[kv.trim()] = true; });
+    const I = R.info, w0 = I.w / (I.dpiX || 72) * 914400, h0 = I.h / (I.dpiY || 72) * 914400;   // no resolution in the file: 72 dpi, as pdfTeX
+    let w = o.width ? lenEmu(o.width, lw) : null, h = o.height ? lenEmu(o.height, lw) : o.totalheight ? lenEmu(o.totalheight, lw) : null;
+    if (w && h) { if (o.keepaspectratio) { const k = Math.min(w / w0, h / h0); w = w0 * k; h = h0 * k; } }
+    else if (w) h = h0 * w / w0;
+    else if (h) w = w0 * h / h0;
+    else { const sc = parseFloat(o.scale) > 0 ? parseFloat(o.scale) : 1; w = w0 * sc; h = h0 * sc; }
+    const cap = Math.min(lw, FIG_TEXT_EMU);                // never wider than its line (subfigure) or the text
+    if (w > cap) { h = h * cap / w; w = cap; }
+    if (h > FIG_TEXT_H) { w = w * FIG_TEXT_H / h; h = FIG_TEXT_H; }
+    figs.inserted++;
+    // R260b: the bytes stay in the media table, not on the run — every tree walk (labels, references in math, plain
+    // fields, the preview) enumerates run properties, and a Uint8Array's indices made an 8 MB PNG cost seconds
+    if (!media[R.name]) media[R.name] = { ext: R.ext, bytes: R.bytes };
+    return { t: 'img', media: R.name, cx: Math.max(1, Math.round(w)), cy: Math.max(1, Math.round(h)) };
+  }
   function parseSpec(spec) {                  // → { cols: [{ jc, w? }], vl: [bool per boundary 0..n] }
     let s = String(spec || '');
     for (let k = 0; k < 4 && /\*\s*\{/.test(s); k++) s = s.replace(/\*\s*\{\s*(\d+)\s*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g, (m, n, x) => new Array(+n + 1).join(x));
@@ -13106,7 +14284,11 @@ function _lfxCanonJoin(a, b) {
       const c = s[i++];
       if (c === '|') { vl[cols.length] = (vl[cols.length] || 0) + 1; continue; }
       if (c === '@' || c === '!' || c === '>' || c === '<') { grp(); continue; }
-      if (/[lcrSX]/.test(c)) { cols.push({ jc: c === 'c' ? 'center' : c === 'r' ? 'right' : c === 'S' ? 'center' : 'left' }); vl[cols.length] = 0; continue; }
+      if (/[lcrSsX]/.test(c)) {
+        // R260 D-4: siunitx S[table-format=1.3] / s[…]: the [options] are not column letters (3 columns, not 11)
+        if (c === 'S' || c === 's') { const j = skipWs(s, i); if (s[j] === '[') { let d = 0, k = j; for (; k < s.length; k++) { if (s[k] === '{') d++; else if (s[k] === '}') d--; else if (s[k] === ']' && d === 0) break; } i = k + 1; } }
+        cols.push({ jc: c === 'c' ? 'center' : c === 'r' ? 'right' : c === 'S' ? 'center' : 'left' }); vl[cols.length] = 0; continue;
+      }
       if (/[pmb]/.test(c)) { cols.push({ jc: 'left', w: lenTw(grp()) }); vl[cols.length] = 0; continue; }
       if (c === 'w' || c === 'W') { const al = grp(); cols.push({ jc: /c/.test(al) ? 'center' : /r/.test(al) ? 'right' : 'left', w: lenTw(grp()) }); vl[cols.length] = 0; continue; }
       if (c === 'D') { grp(); grp(); grp(); cols.push({ jc: 'center' }); vl[cols.length] = 0; continue; }
@@ -13114,7 +14296,9 @@ function _lfxCanonJoin(a, b) {
     return { cols, vl };
   }
   const RULE_SZ = { hline: 4, toprule: 8, bottomrule: 8, midrule: 4 };
-  const irChars = (runs) => (runs || []).reduce((n, r) => n + (r.t === 'txt' ? (r.s || '').replace(/[\uE010-\uE012][^\uE011]*\uE011?/g, '').length : r.t === 'eqimg' ? Math.ceil((r.latex || '').length * 0.6) : 0), 0);
+  // (R260: an inline image marker counts as its placeholder text, as before the marker existed \u2014 the column a figure
+  // placeholder sits in keeps its width; an inserted image widens its autofit column in Word)
+  const irChars = (runs) => (runs || []).reduce((n, r) => n + (r.t === 'txt' ? (r.s || '').replace(/\uE010G([^\x1f\uE011]*)[^\uE011]*\uE011/g, (m, f) => placeholderText(f)).replace(/[\uE010-\uE012][^\uE011]*\uE011?/g, '').length : r.t === 'eqimg' ? Math.ceil((r.latex || '').length * 0.6) : 0), 0);
   function wordTable(b) {
     stats.tables = (stats.tables || 0) + 1;
     const dx = b.docx || {}, sp = parseSpec(dx.spec);
@@ -13147,7 +14331,7 @@ function _lfxCanonJoin(a, b) {
         cells.push(cell); col += span;
       }
       while (col < n) { const cell = { runs: [], span: 1, jc: sp.cols[col].jc, col, borders: {} }; if (down[col] > 0) { cell.vmerge = 'continue'; down[col]--; } cells.push(cell); col++; }
-      out.push({ cells });
+      out.push(ri < (dx.headerRows || 0) ? { cells, header: true } : { cells });   // R260 D-3: a longtable head repeats on every page
     });
     return { t: 'tbl', cols: ws.map((w) => ({ w })), rows: out };
   }
@@ -13155,7 +14339,7 @@ function _lfxCanonJoin(a, b) {
   const DEF_TPL = ['%1.', '(%1)', '%1.', '%1.'];
   function listTemplate(b, depth) {
     const optS = (b.docx && b.docx.opt) || '';
-    const kv = {}; optS.split(/,(?![^{]*\})/).forEach((x) => { const i = x.indexOf('='); if (i > 0) kv[x.slice(0, i).trim()] = x.slice(i + 1).trim().replace(/^\{([\s\S]*)\}$/, '$1'); });
+    const kv = Object.create(null); optS.split(/,(?![^{]*\})/).forEach((x) => { const i = x.indexOf('='); if (i > 0) kv[x.slice(0, i).trim()] = x.slice(i + 1).trim().replace(/^\{([\s\S]*)\}$/, '$1'); });
     const m = kv.label && /\\(arabic|alph|Alph|roman|Roman)\*/.exec(kv.label);
     if (m) return { fmt: WFMT_LIST[m[1]], text: kv.label.slice(0, m.index).replace(/[{}$]/g, '') + '%1' + kv.label.slice(m.index + m[0].length).replace(/[{}$]/g, '') };
     const sh = !/=/.test(optS) && /^\s*([^aAiI1]*)([aAiI1])([^aAiI1]*)\s*$/.exec(optS);
@@ -13165,8 +14349,20 @@ function _lfxCanonJoin(a, b) {
     return { fmt: WFMT_LIST[st] || 'decimal', text: DEF_TPL[depth] || '%1.' };
   }
   function heading(b) {
-    if (b.level === 'TITLE') return para(b.runs, 'Title');
-    if (b.level === 'SUBTITLE') return para(b.runs, 'Authors');          // \author / \date lines under the title
+    if (b.level === 'TITLE') {
+      const n0 = blocks.length; para(b.runs, 'Title');
+      if (b.docx && b.docx.titlePageEnd && blocks.length > n0) blocks[blocks.length - 1].runs.push({ t: 'pagebr' });   // R260l F5b
+      return;
+    }
+    if (b.level === 'SUBTITLE') {                                         // \author / \date lines under the title
+      // R260l F5b: a thesis title page — the author larger, previous degrees tight under it, the department / thesis
+      // date block at the right; the last line of a separate title page ends the page (titlePageEnd, below)
+      const role = b.docx && b.docx.titleRole;
+      const n0 = blocks.length;
+      para(b.runs, { author: 'AuthorName', prev: 'AuthorNote', rightFirst: 'TitleRightFirst', right: 'TitleRight', rightLast: 'TitleRightLast', rightOnly: 'TitleRightOnly' }[role] || 'Authors');
+      if (b.docx && b.docx.titlePageEnd && blocks.length > n0) blocks[blocks.length - 1].runs.push({ t: 'pagebr' });
+      return;
+    }
     const cmd = (b.docx && b.docx.cmd) || 'section';
     const lvl = HLEVEL[cmd] || 0;
     const numbered = !(b.docx && b.docx.star) && b.numbered !== false && DEPTH[cmd] !== undefined && DEPTH[cmd] <= secnumdepth && lvl > 0 && (cmd !== 'chapter' || matterNumbered);
@@ -13191,6 +14387,9 @@ function _lfxCanonJoin(a, b) {
     }
     refText[cmd] = t.text;
     const rr = runsOf(b.runs);
+    // R260q: a chapter as report.cls prints it — "Chapter N" over the title (a line break: Word's contents list reads it
+    // as one entry, "Chapter N Title"); the page break and sizes are the Heading 1 style's (writer, chapters layout)
+    if (chapterLayout && cmd === 'chapter') { blocks.push({ t: 'p', style: style, runs: [{ t: 't', s: (inAppendix ? appendixName : chapterName) + ' ' }, t.bm, { t: 'br' }].concat(rr) }); return; }
     blocks.push({ t: 'p', style: style, runs: [t.bm, { t: 't', s: romanSecs && cmd === 'section' ? '. ' : '  ' }].concat(rr) });
   }
   // subcaption / subfig: \ref prints the float's number + a letter; the float's own \caption usually comes after its subfigures
@@ -13205,6 +14404,43 @@ function _lfxCanonJoin(a, b) {
     stats.captions++;
     return t;
   }
+  // R260 item 7: subfigures side by side. A subfigure whose blocks are paragraphs and hold an image becomes one panel
+  // (its image(s), then its "(a) …" caption, as lines of one paragraph); at the end of the float, panels in a row become a
+  // borderless table, each cell as wide as its subfigure (rows filled up to the text width). Without an image the blocks
+  // stay as they were (placeholders one after another).
+  const floatAt = [];
+  const hasImg = (runs) => { let f = false; (function w(rr) { (rr || []).forEach((r) => { if (r && r.t === 'img') f = true; else if (r && r.runs) w(r.runs); }); })(runs); return f; };
+  function panelize(fa) {
+    const bs = blocks.slice(fa.at);
+    if (!bs.length || !bs.every((x) => x.t === 'p') || !bs.some((x) => hasImg(x.runs))) return;
+    const runs = [];
+    bs.forEach((x, k) => { if (k) runs.push({ t: 'br' }); runs.push(...(x.style === 'FigurePlaceholder' ? x.runs.map((r) => (r.t === 't' ? Object.assign({}, r, { b: true }) : r)) : x.runs)); });
+    blocks.splice(fa.at, bs.length, { t: 'p', panel: true, lw: fa.lw, runs });
+  }
+  function panelTables(at) {
+    for (let k = at; k < blocks.length; k++) {
+      if (!blocks[k].panel) continue;
+      let e = k; while (e < blocks.length && blocks[e].panel) e++;
+      const ps = blocks.slice(k, e), n = ps.length, tables = [];
+      const frac = ps.map((p) => { const w = p.lw ? lenEmu(p.lw, FIG_TEXT_EMU) : null; return w ? Math.min(1, w / FIG_TEXT_EMU) : 1 / Math.min(n, 3); });
+      let row = [], sum = 0;
+      const flush = () => {
+        if (!row.length) return;
+        const tot = row.reduce((a, x) => a + x.f, 0), scale = tot > 1 ? 1 / tot : 1;
+        // R260b: the paper's own text width (A4 9026 twips, not Letter's), and a row wider than the text shrinks its images
+        // with its cells
+        const cols = row.map((x) => ({ w: Math.floor(x.f * scale * FIG_TEXT_EMU / EMU_TW) }));
+        if (scale < 1) row.forEach((x) => (function sh(rr) { (rr || []).forEach((r) => { if (r && r.t === 'img') { r.cx = Math.max(1, Math.round(r.cx * scale)); r.cy = Math.max(1, Math.round(r.cy * scale)); } else if (r && r.runs) sh(r.runs); }); })(x.p.runs));
+        tables.push({ t: 'tbl', panels: true, cols, rows: [{ cells: row.map((x, c) => ({ runs: x.p.runs, span: 1, jc: 'center', col: c, borders: {} })) }] });
+        row = []; sum = 0;
+      };
+      ps.forEach((p, i) => { if (row.length && sum + frac[i] > 1.02) flush(); row.push({ p, f: frac[i] }); sum += frac[i]; });
+      flush();
+      blocks.splice(k, n, ...tables);
+      k += tables.length - 1;
+    }
+  }
+  const capStatic = Object.create(null);
   function captionPara(b) {
     const cap = b.docx.cap;
     if (cap === 'subfigure' || cap === 'subtable') {
@@ -13227,7 +14463,8 @@ function _lfxCanonJoin(a, b) {
     const n = numberRuns(kind); n.live ? stats.liveNumbers++ : stats.staticNumbers++;
     const t = newTarget(kind, n);
     const lead = kind === 'figure' ? 'Figure ' : kind === 'table' ? 'Table ' : FLOATS[kind].name + ' ';
-    blocks.push({ t: 'p', style: 'Caption', runs: [{ t: 't', s: lead }, t.bm, { t: 't', s: ': ' }].concat(runsOf(b.runs)) });
+    if (!n.live) capStatic[kind] = 1;     // R260l: a list of these cannot be built from SEQ fields (see the lof pass below)
+    blocks.push({ t: 'p', style: 'Caption', capKind: kind, runs: [{ t: 't', s: lead }, t.bm, { t: 't', s: ': ' }].concat(runsOf(b.runs)) });
   }
   function theoremLead(b) {
     // the first run is the U+E010 T env U+E011 marker; the lead text holds U+E012 where the number goes
@@ -13253,17 +14490,48 @@ function _lfxCanonJoin(a, b) {
   {
     const bl = ir.blocks; const ti = bl.findIndex((x) => x && x.t === 'heading' && x.level === 'TITLE');
     if (ti > 0) { let tj = ti + 1; while (tj < bl.length && bl[tj] && bl[tj].t === 'heading' && bl[tj].level === 'SUBTITLE') tj++; bl.unshift(...bl.splice(ti, tj - ti)); }
+    // R260l F5b (user 11-27): thesis classes print the title block as a page of its own (mitthesis, yalephd,
+    // ociamthesis …) — a page break after its last line
+    const t0 = bl.findIndex((x) => x && x.t === 'heading' && x.level === 'TITLE');
+    if (t0 >= 0 && /thesis|phd|dissertation/i.test(cls)) {
+      let tj = t0 + 1; while (tj < bl.length && bl[tj] && bl[tj].t === 'heading' && bl[tj].level === 'SUBTITLE') tj++;
+      if (tj < bl.length) bl[tj - 1] = Object.assign({}, bl[tj - 1], { docx: Object.assign({}, bl[tj - 1].docx, { titlePageEnd: true }) });
+    }
   }
   (function emit(list) {
     (list || []).forEach((b) => {
       if (!b) return;
       if (b.t === 'docxmark') {
         if (b.docx && b.docx.toc) { blocks.push({ t: 'toc' }); stats.toc = 1; return; }
+        if (b.docx && b.docx.lof) {
+          // R260l: \listoffigures / \listoftables / \listof{type}{Title} — a table-of-figures field over the captions' SEQ
+          // fields (Word fills it on the first field update); a float type with no captions of ours stays as written, red
+          const k = b.docx.lof, seq = k === 'figure' ? 'Figure' : k === 'table' ? 'Table' : FLOATS[k] ? seqOther(k) : null;
+          if (!seq) { unknownCmds.listof = (unknownCmds.listof || 0) + 1; blocks.push({ t: 'p', style: 'SourceCode', runs: [{ t: 't', s: b.docx.raw, color: 'C00000' }] }); return; }
+          blocks.push({ t: 'lof', kind: k, seq, title: runsOf(b.docx.title) }); stats.lof = (stats.lof || 0) + 1;
+          return;
+        }
         if (b.docx && b.docx.appendix) startAppendix();
-        if (b.docx && b.docx.floatStart) { groupCur.push(current); const fl = b.docx.floatStart; if (fl === 'figure' || fl === 'table') { floatCaptioned[fl] = false; sub[fl === 'figure' ? 'subfigure' : 'subtable'] = 0; } return; }
+        if (b.docx && b.docx.spacing) {          // R260q: set (a command) / push, pop (an environment)
+          if (b.docx.spacing === 'pop') { if (spStack.length > 1) spStack.pop(); } else {
+            const v = spaceOf({ v: b.docx.v, kind: b.docx.kind });
+            if (!v) return;
+            if (b.docx.spacing === 'push') spStack.push(v); else spStack[spStack.length - 1] = v;
+          }
+          lineAt.push({ at: blocks.length, sp: spStack[spStack.length - 1] });
+          return;
+        }
+        if (b.docx && b.docx.floatStart) {
+          groupCur.push(current); const fl = b.docx.floatStart; if (fl === 'figure' || fl === 'table') { floatCaptioned[fl] = false; sub[fl === 'figure' ? 'subfigure' : 'subtable'] = 0; }
+          floatAt.push({ fl, at: blocks.length, lw: b.docx.lw || '' });          // R260 item 7: subfigure panels
+          return;
+        }
       if (b.docx && b.docx.floatEnd) {
         // R222: a float with subfigures but no caption of its own still takes a number (2601.05515: 5.11a, 5.11b, then 5.12)
         const fl = b.docx.floatEnd;
+        const fa = floatAt.length && floatAt[floatAt.length - 1].fl === fl ? floatAt.pop() : null;
+        if (fa && fl === 'subfigure') panelize(fa);
+        else if (fa) panelTables(fa.at);
         if ((fl === 'figure' || fl === 'table') && !floatCaptioned[fl] && sub[fl === 'figure' ? 'subfigure' : 'subtable'] > 0) { step(fl); floatCaptioned[fl] = true; restartNext.add(fl); }
         if (groupCur.length) current = groupCur.pop();      // R222: the float is a group — \@currentlabel comes back after it
         return;
@@ -13313,7 +14581,25 @@ function _lfxCanonJoin(a, b) {
       if (b.t === 'heading') return heading(b);
       if (b.docx && b.docx.cap) return captionPara(b);
       if (b.docx && b.docx.bibitem) return para(b.runs, 'Bibliography');
-      if (b.docx && b.docx.figure) { stats.figures = (stats.figures || 0) + 1; return para(b.runs, 'FigurePlaceholder'); }
+      // R260n: a drawing we cannot draw — the image placeholder's box with its marker text (never the source)
+      if (b.docx && b.docx.drawing) { stats.drawings = (stats.drawings || 0) + 1; return para(b.runs, 'FigurePlaceholder'); }
+      if (b.docx && b.docx.figure) {
+        stats.figures = (stats.figures || 0) + 1;
+        const img = figureRun(b.docx.figure, b.docx.gopt, b.docx.lw);     // R260 item 7: the image when it came with the upload
+        if (img) { blocks.push({ t: 'p', style: 'FigureImage', runs: [img] }); return; }
+        return para(b.runs, 'FigurePlaceholder');
+      }
+      if (b.docx && b.docx.epigraph) {
+        // R260l: epigraph.sty \u2014 text and source in a block of \epigraphwidth at the right margin, the rule under the text
+        const n0 = blocks.length, src = b.docx.epigraph === 'source';
+        if (!src) epiNotes = { n: 0 };         // the text is a minipage (its own footnote marks); the source is not
+        para(b.runs, src ? 'EpigraphSource' : 'Epigraph', src ? 'right' : undefined);
+        epiNotes = null;
+        for (let k = n0; k < blocks.length; k++) blocks[k].indW = b.docx.w;
+        if (!src && b.docx.rule > 0 && blocks.length > n0) blocks[blocks.length - 1].rule = b.docx.rule;
+        stats.epigraphs = (stats.epigraphs || 0) + (src ? 0 : 1);
+        return;
+      }
       if ((b.t === 'para' || b.t === 'item') && b.runs && b.runs[0] && b.runs[0].t === 'txt' && b.runs[0].s.startsWith('\uE010T')) return theoremLead(b);
       // an environment the parser does not know (tikzpicture, algorithm …) is kept as its source lines (Docs-mode behaviour)
       if (b.t === 'para' && b.runs && b.runs.length && b.runs.every((r) => r.mono)) { stats.sourceLines = (stats.sourceLines || 0) + 1; return para(b.runs, 'SourceCode'); }
@@ -13372,6 +14658,14 @@ function _lfxCanonJoin(a, b) {
       if (b.runs) return para(b.runs);
     });
   })(ir.blocks);
+  if (blankWait.length) blocks.push({ t: 'p', runs: blankWait.splice(0) });   // R260h N1: no body paragraph after the note
+  // R260q: a body \doublespacing / spacing environment — its paragraphs carry their own line spacing (the writer applies
+  // it to body text only); the preamble's setting is the document's (styles)
+  for (let i = 0, k = 0, cur = lineDoc; i < blocks.length; i++) {
+    while (k < lineAt.length && lineAt[k].at <= i) cur = lineAt[k++].sp;
+    if (blocks[i].t === 'p' && (cur.s !== lineDoc.s || cur.kind !== lineDoc.kind)) blocks[i].line = cur;
+  }
+  if (lineAt.length) stats.spacingChanges = lineAt.length;
 
   // labels → bookmarks; references → REF fields — only to bookmarks that are in the document
   const placed = new Set();
@@ -13386,11 +14680,14 @@ function _lfxCanonJoin(a, b) {
   // the whole string is not itself a label (2601.05515: \label{lem:…rigid, unitary tensor cat} holds a comma)
   const keyList = (key) => labelOf[key] !== undefined || key.indexOf(',') < 0 ? [key] : key.split(',').map((s) => s.trim()).filter(Boolean);
   const joinParts = (parts, one) => parts.reduce((acc, k, q) => acc.concat(q ? [{ t: 't', s: q === parts.length - 1 ? ' and ' : ', ' }] : [], one(k)), []);
-  for (const r of pendingRefs) { r.t = 'group'; r.runs = joinParts(keyList(r.key), (key) => refRuns(key, r)); }
+  // R260g: footmisc \footref — the reference as a superscript (the footnote's number, as its mark prints)
+  const supAll = (rr) => { rr.forEach((x) => { if (x.t === 't' || x.t === 'fld') x.sup = true; if (x.runs) supAll(x.runs); }); return rr; };
+  for (const r of pendingRefs) { r.t = 'group'; r.runs = joinParts(keyList(r.key), (key) => refRuns(key, r)); if (r.cmd === 'footref') supAll(r.runs); }
   function refRuns(key, r) {
     const t = labelOf[key];
     let repl;
-    if (!t) { stats.refUndefined++; noteLine('ref_undefined', r.line, key); repl = [{ t: 't', s: '??', color: 'C00000' }]; }
+    if (!t && blankNoteLabels[key]) { stats.refBlankNote = (stats.refBlankNote || 0) + 1; noteLine('ref_blank_note', r.line, key); repl = [{ t: 't', s: '??', color: 'C00000' }]; }
+    else if (!t) { stats.refUndefined++; noteLine('ref_undefined', r.line, key); repl = [{ t: 't', s: '??', color: 'C00000' }]; }
     else if (t.noField && placed.has(t.bm) && t.bm.name && r.cmd !== 'pageref') {
       // R222: a number Word cannot hold as a field (list item, algorithm line, revtex "III A") — the text, as a link to it
       stats.refLinks = (stats.refLinks || 0) + 1;
@@ -13463,10 +14760,45 @@ function _lfxCanonJoin(a, b) {
     // R231: table cells hold references too (2001.00419: \eqref in every table row came out as an empty cell)
     if (b.rows) b.rows.forEach((r) => { if (r.num && r.num.runs) r.num.runs = flat(r.num.runs); if (r.cells) r.cells.forEach((c) => { if (c.runs) c.runs = flat(c.runs); }); });
   }
-
-  return { blocks, numbering, report, stats, labelOf, targets, thmDefs, res, notes, usedNotes, unknownCmds };
+  // R260l: a list of figures / tables reads the captions' SEQ fields (TOC \c "Figure"). Where those are text — plain
+  // numbers (liveFields false) or a number we could only write as text — the list reads a caption style of that kind
+  // instead (TOC \t "Caption Figure,1"): the captions get it, it looks the same as Caption
+  blocks.forEach((L) => {
+    if (L.t !== 'lof' || (opts.liveFields !== false && !capStatic[L.kind]) || (L.kind !== 'figure' && L.kind !== 'table')) return;
+    const st = L.kind === 'figure' ? 'CaptionFigure' : 'CaptionTable';
+    L.tstyle = L.kind === 'figure' ? 'Caption Figure' : 'Caption Table';
+    blocks.forEach((c) => { if (c.capKind === L.kind && c.style === 'Caption') c.style = st; });
+  });
+  // R260 D-1: liveFields false — every SEQ / REF field becomes its cached text (the number Word would show). A reference
+  // stays an internal link to the same bookmark, so a click still jumps; bookmarks stay. PAGEREF and the TOC stay fields
+  // (a page number is Word's to compute).
+  if (opts.liveFields === false) {
+    const plain = (x) => {
+      if (Array.isArray(x)) { x.forEach(plain); return; }
+      if (!x || typeof x !== 'object') return;
+      for (const k in x) if (k !== 'target' && x[k] && typeof x[k] === 'object') plain(x[k]);
+      if (x.t !== 'fld') return;
+      const m = /^(SEQ|REF)\s+(\S+)/.exec(x.instr || ''); if (!m) return;
+      const run = Object.assign({ t: 't', s: x.text || '' }, x.b ? { b: true } : {}, x.i ? { i: true } : {}, x.ni ? { ni: true } : {}, x.sup ? { sup: true } : {});   // R260h S2: + a \footref's superscript
+      delete x.instr; delete x.text;
+      if (m[1] === 'REF') { stats.refsPlain = (stats.refsPlain || 0) + 1; x.t = 'link'; x.anchor = m[2]; x.runs = [run]; delete x.b; delete x.i; delete x.ni; delete x.sup; }
+      else { stats.seqPlain = (stats.seqPlain || 0) + 1; Object.assign(x, run); }
+    };
+    plain(blocks);
   }
-  return { convertCore, utf8 };
+
+  // R260q: the page layout the writer applies — the document's line spacing, chapter openings
+  const layout = { line: lineDoc.s !== 1 ? lineDoc : null, chapters: chapterLayout };
+  if (chapterLayout) {
+    // a chapter starts a new page by its style: a title page's own page break before it would leave an empty page
+    for (let i = 1; i < blocks.length; i++) {
+      const b = blocks[i], p = blocks[i - 1];
+      if (b.t === 'p' && /^HeadingU?1$/.test(b.style) && p.t === 'p' && p.runs.length && p.runs[p.runs.length - 1].t === 'pagebr') p.runs.pop();
+    }
+  }
+  return { blocks, numbering, media, report, stats, labelOf, targets, thmDefs, res, notes, usedNotes, unknownCmds, layout };
+  }
+  return { convertCore, utf8, spacingScan };
 });
 
 }).call(__lfx);
@@ -13652,7 +14984,8 @@ function _lfxCanonJoin(a, b) {
 
   function citedKeys(tex) {
     var t = String(tex || '').replace(/(^|[^\\])%[^\n]*/g, '$1'), out = [], seen = {}, all = false;
-    var re = /\\(?:no)?cite[a-zA-Z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^}]*)\}/g, m;
+    // R260 D-5: + biblatex's \autocite \textcite \parencite \footcite \smartcite \supercite \fullcite (and capitalised)
+    var re = /\\(?:no|auto|Auto|text|Text|paren|Paren|foot|Foot|smart|Smart|super|full)?cite[a-zA-Z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{([^}]*)\}/g, m;
     while ((m = re.exec(t))) m[1].split(',').forEach(function (k) { k = k.trim(); if (k === '*') all = true; else if (k && !seen[k]) { seen[k] = 1; out.push(k); } });
     return { keys: out, all: all };
   }
@@ -13666,6 +14999,8 @@ function _lfxCanonJoin(a, b) {
     var missing = c.keys.filter(function (k) { return !db.entries[k]; });
     if (!keys.length) return null;
     var items = keys.map(function (k) { return db.entries[k]; });
+    // R260 D-5: biblatex field names — date = {2020-03} for year, journaltitle for journal
+    items.forEach(function (e) { if (!e.f.year && e.f.date) e.f.year = (/\d{4}/.exec(e.f.date) || [''])[0]; if (!e.f.journal && e.f.journaltitle) e.f.journal = e.f.journaltitle; });
     var sortKey = function (e) { return (splitNames(e.f.author || e.f.editor || '').map(plainLast).join(' ') + ' ' + (e.f.year || '') + ' ' + (e.f.title || '')).toLowerCase(); };
     if (style === 'authoryear') items.sort(function (a, b) { return sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0; });
     var labels = {};
@@ -13681,7 +15016,10 @@ function _lfxCanonJoin(a, b) {
       lines.push('\\bibitem' + lab + '{' + e.key + '}', entryText(e), '');
     });
     lines.push('\\end{thebibliography}');
-    return { tex: lines.join('\n'), n: items.length, missing: missing };
+    // R260 D-5: what \citeauthor / \citeyear / \textcite print in a numeric list (its labels carry no author or year)
+    var plain = function (x) { return String(x).replace(/~/g, ' ').replace(/\\[`'^"~=.uvHtcdbk]\s*\{?\s*\\?([A-Za-z])\}?/g, '$1').replace(/\\[A-Za-z]+\s*/g, '').replace(/[{}]/g, ''); };
+    var meta = {}; items.forEach(function (e) { meta[e.key] = { short: plain(shortAuthor(e)), year: plain(e.f.year || '') }; });
+    return { tex: lines.join('\n'), n: items.length, missing: missing, meta: meta };
   }
   // R242 B7: amsrefs — \begin{bibdiv}\begin{biblist} \bib{key}{type}{author={Last, First}, author=…, title={…}, date={2019}, …}
   // → thebibliography in the list's order (amsrefs does not sort), labels [n] or with [alphabetic] [AHL19] / [Ara19]
@@ -13820,8 +15158,8 @@ function _lfxCanonJoin(a, b) {
  *   Tex2DocxArchive.unpack(bytes: Uint8Array, name) → Promise<{ files: [{ name, bytes }], skipped: { binary, unsafe, hidden, big, encrypted, other } }>
  * Formats: .zip (stored + deflate, via DecompressionStream('deflate-raw')), .tar.gz / .tgz (DecompressionStream('gzip')
  * + ustar / GNU long names / pax path), plain .tar, a single gzipped file (arXiv's one-file e-print).
- * Only text sources are kept (every file but known binaries: images, PDF / PS, archives, fonts, Office files …): figures
- * are placeholders in this version, so images are not unpacked. Guards: compressed and unpacked size caps, entry count cap, path traversal
+ * Text sources and PNG / JPG figures are kept (R260; every other known binary — PDF / PS / EPS, archives, fonts, Office
+ * files … — is skipped and named). Guards: compressed and unpacked size caps, entry count cap, path traversal
  * ("..", absolute, drive letters) and __MACOSX/ + dotfiles are skipped.
  */
 (function (root, factory) {
@@ -13829,10 +15167,16 @@ function _lfxCanonJoin(a, b) {
   else root.Tex2DocxArchive = factory();
 })(this, function () {
   'use strict';
-  var LIMITS = { archiveBytes: 64 * 1024 * 1024, totalBytes: 96 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, entries: 5000, tarBytes: 256 * 1024 * 1024 };
+  // R260d W1: imageBytes = the page's cap for a loose PNG / JPG (MAX_ARCHIVE_BYTES, 64 MB) — an image in an archive follows
+  // the image rules (that cap, the images' 96 MB total, the 100 MP pixel cap), text keeps fileBytes
+  var LIMITS = { archiveBytes: 64 * 1024 * 1024, totalBytes: 96 * 1024 * 1024, fileBytes: 8 * 1024 * 1024, imageBytes: 64 * 1024 * 1024, entries: 5000, tarBytes: 256 * 1024 * 1024 };
   // text sources = everything but known binaries (an include may name paper.bibl, table.dat, fig.pstex_t …)
   var BIN = /\.(png|jpe?g|gif|bmp|tiff?|webp|pdf|eps|ps|svg|zip|gz|tgz|tar|bz2|xz|7z|ttf|otf|pfb|pfm|afm|woff2?|docx?|xlsx?|pptx?|odt|mp[34]|mov|avi|wav|dvi|xdv|synctex|pyc|exe|dll|so|o|class|jar|npz|npy|h5|pkl|pickle|mat|fig|ai|psd)$/i;
-  var KEEP = { test: function (n) { return !BIN.test(n); } };
+  // R260 item 7: PNG / JPG figures are kept too (caps on their real bytes: imageBytes each, their own total); other binaries are
+  // skipped and named (a PDF / EPS figure gets a report line)
+  var IMG = /\.(png|jpe?g)$/i;
+  var KEEP = { test: function (n) { return !BIN.test(n) || IMG.test(n); } };
+  var fileCap = function (name) { return IMG.test(name) ? LIMITS.imageBytes : LIMITS.fileBytes; };
   function ArchiveError(code, message) { var e = new Error(message); e.name = 'Tex2DocxError'; e.code = code; return e; }
 
   function isArchive(name) { return /\.(zip|tar|tgz|tar\.gz|gz)$/i.test(String(name || '')); }
@@ -13881,14 +15225,36 @@ function _lfxCanonJoin(a, b) {
   }
 
   // R247 S8: skipped text files are named (a .tex too big / Deflate64 / a tar link must not read as "images skipped")
-  function newResult() { return { files: [], skipped: { binary: 0, unsafe: 0, hidden: 0, big: 0, encrypted: 0, other: 0 }, names: { big: [], other: [], encrypted: [] } }; }
-  function skip(res, why, name) { res.skipped[why]++; if (res.names[why] && name && res.names[why].length < 20) res.names[why].push(name); }
+  // names: the lists the report SHOWS (first 20); all: every name, for the figure lookup (R260b — a PDF or too-large figure
+  // past the shown list must not read as "not in the upload")
+  function newResult() { return { files: [], skipped: { binary: 0, unsafe: 0, hidden: 0, big: 0, bigImg: 0, budget: 0, encrypted: 0, other: 0 }, names: { big: [], budget: [], other: [], encrypted: [], binary: [] }, all: { big: [], binary: [] } }; }
+  // R260c: an image under the per-file cap left out because the images' total budget was spent — its own reason (the
+  // report says "in total", not "over the size limit"); for the figure lookup it is too large like any other
+  function skipBudget(res, name) { skip(res, 'budget', name); res.all.big.push(name); }
+  function skip(res, why, name) {
+    res.skipped[why]++;
+    if (why === 'big' && IMG.test(name || '')) res.skipped.bigImg++;   // R260e N2: the row's wording counts every skip, not the shown 20
+    if (res.names[why] && name && res.names[why].length < 20) res.names[why].push(name);
+    if (res.all[why] && name) res.all[why].push(name);
+  }
   function accept(res, rawName, size) {
     var why = {}, name = cleanPath(rawName, why);
     if (!name) { res.skipped[why.why || 'other']++; return null; }
-    if (!KEEP.test(name)) { res.skipped.binary++; return null; }
-    if (size > LIMITS.fileBytes) { skip(res, 'big', name); return null; }
+    if (!KEEP.test(name)) { skip(res, 'binary', name); return null; }
+    if (size > fileCap(name)) { skip(res, 'big', name); return null; }
     return name;
+  }
+  // R260b: text and images have budgets of their own (each LIMITS.totalBytes of real bytes). Text over its budget refuses
+  // the archive as before R260; an image over its budget is skipped as too large (placeholder + report row) — a project
+  // that converted with figure placeholders before R260 is never refused because of its figures.
+  function newBudget() { return { text: 0, img: 0 }; }
+  function budgetLeft(bu, name) { return LIMITS.totalBytes - (IMG.test(name) ? bu.img : bu.text); }
+  /** n real bytes of `name` → true when they fit (counted), false for an image that does not (skip it); text: throws */
+  function spend(bu, res, name, n) {
+    var img = IMG.test(name);
+    if ((img ? bu.img : bu.text) + n > LIMITS.totalBytes) { if (img) { skipBudget(res, name); return false; } throw tooLarge(); }
+    if (img) bu.img += n; else bu.text += n;
+    return true;
   }
 
   function unzip(b) {
@@ -13910,24 +15276,26 @@ function _lfxCanonJoin(a, b) {
       var name = accept(res, rawName, usize); if (!name) continue;
       if (lho + 30 > b.length) return Promise.reject(ArchiveError('archive_bad', 'This .zip could not be read.'));
       var ds = lho + 30 + u16(b, lho + 26) + u16(b, lho + 28), data = b.subarray(ds, ds + csize);
-      if (method === 0 || method === 8) jobs.push({ name: name, method: method, data: data });
+      if (method === 0 || method === 8) jobs.push({ name: name, method: method, data: data, usize: usize });
       else skip(res, 'other', name);                                         // Deflate64 (9), bzip2 (12), … — not readable here
     }
     // R247 S3: one entry at a time, each against the per-file cap and what is left of the total — real bytes, not the
     // declared sizes. A file over its cap is skipped (named); the total over its cap stops the whole archive.
-    var total = 0;
+    var bu = newBudget();
     return jobs.reduce(function (chain, j) {
       return chain.then(function () {
         if (j.method === 0) {
-          if (j.data.length > LIMITS.fileBytes) { skip(res, 'big', j.name); return; }
-          total += j.data.length; if (total > LIMITS.totalBytes) throw tooLarge();
-          res.files.push({ name: j.name, bytes: j.data.slice() }); return;
+          if (j.data.length > fileCap(j.name)) { skip(res, 'big', j.name); return; }
+          if (spend(bu, res, j.name, j.data.length)) res.files.push({ name: j.name, bytes: j.data.slice() });
+          return;
         }
-        var left = LIMITS.totalBytes - total, cap = Math.min(LIMITS.fileBytes, left);
+        var fc = fileCap(j.name), left = budgetLeft(bu, j.name), cap = Math.max(0, Math.min(fc, left));
         return inflate(j.data, 'deflate-raw', cap).then(function (x) {
-          total += x.length; res.files.push({ name: j.name, bytes: x });
+          if (spend(bu, res, j.name, x.length)) res.files.push({ name: j.name, bytes: x });
         }, function (e) {
-          if (e && e.code === 'over') { if (cap < LIMITS.fileBytes) throw tooLarge(); skip(res, 'big', j.name); return; }
+          // R260e N3: past the cap — its own cap first: an image whose declared size is within the budget left but that inflated
+          // past it lied about its size (or is over 64 MB): per-image; one honestly larger than what is left: the images' total
+          if (e && e.code === 'over') { if (cap < fc && !IMG.test(j.name)) throw tooLarge(); if (cap < fc && j.usize > cap) skipBudget(res, j.name); else skip(res, 'big', j.name); return; }
           if (e && e.name === 'Tex2DocxError') throw e;
           throw ArchiveError('archive_bad', 'This .zip could not be read (' + j.name + ' is damaged).');   // corrupt deflate
         });
@@ -13944,7 +15312,7 @@ function _lfxCanonJoin(a, b) {
   }
   function cstr(b, o, len) { var e = o; while (e < o + len && b[e]) e++; return utf8(b.subarray(o, e)); }
   function untar(b) {
-    var res = newResult(), p = 0, longName = null, paxPath = null, count = 0, total = 0;
+    var res = newResult(), p = 0, longName = null, paxPath = null, count = 0, bu = newBudget();
     while (p + 512 <= b.length) {
       var empty = true; for (var i = p; i < p + 512; i++) if (b[i]) { empty = false; break; }
       if (empty) break;
@@ -13961,8 +15329,7 @@ function _lfxCanonJoin(a, b) {
       var full = paxPath || longName || name; paxPath = longName = null;
       if (type !== '0' && type !== '\0' && type !== '7') { if (type !== '5') skip(res, 'other', full); continue; }   // links, devices …
       var nm = accept(res, full, size); if (!nm) continue;
-      total += size; if (total > LIMITS.totalBytes) throw tooLarge();
-      res.files.push({ name: nm, bytes: data.slice() });
+      if (spend(bu, res, nm, size)) res.files.push({ name: nm, bytes: data.slice() });
     }
     return res;
   }
@@ -14012,7 +15379,7 @@ function _lfxCanonJoin(a, b) {
   var MAX_FLAT = 3 * MAX_BYTES;          // R247 S7: text inlined by \input / \include in all (largest flattened paper in the three sets: 1.39 MB, 2501.01315)
   // R232: packages from a TeX distribution (the 270 the corpus loads without a local file, plus common ones) — a
   // \usepackage outside this list (and outside conference / journal styles) is the author's own .sty
-  var STD_PACKAGES = {};
+  var STD_PACKAGES = Object.create(null);
   ('ACL2023 CJK CJKutf8 a4 a4wide abstract accents adjustbox ae aeguill afterpage algcompatible algorithm algorithm2e algorithmic ' +
    'algorithmicx algpseudocode aliascnt alltt amsaddr amsbsy amscd amsfonts amsmath amsopn amsrefs amssymb amstext amsthm amsxtra anysize ' +
    'appendix array arydshln ascmac authblk babel babelbib balance bbding bbm berasans bibentry bigstrut blindtext blkarray bm bookmark ' +
@@ -14071,9 +15438,11 @@ function _lfxCanonJoin(a, b) {
    * (1801.00384: "%\bibliography{IEEEabrv,../bib/paper}" two lines before the real one put the list before \balance);
    * none → before \end{document}.
    */
+  // R260 D-5: biblatex's \printbibliography[…] is the list's place as \bibliography{…} is
+  var BIBCMD_RE = /\\bibliography\s*\{[^}]*\}|\\printbibliography(?![A-Za-z])(?:\s*\[[^\]]*\])?/;
   function putBib(tex, list, bibCmd) {
     if (bibCmd) {
-      var re = /\\bibliography\s*\{[^}]*\}/g, m;
+      var re = new RegExp(BIBCMD_RE.source, 'g'), m;
       while ((m = re.exec(tex))) {
         var ls = tex.lastIndexOf('\n', m.index) + 1, head = tex.slice(ls, m.index);
         if (stripComment(head) === head) return tex.slice(0, m.index) + list + tex.slice(m.index + m[0].length);
@@ -14110,7 +15479,7 @@ function _lfxCanonJoin(a, b) {
    * → { text, used: [paths], missing: [names] }
    */
   function resolveIncludes(main, textFiles, report) {
-    var used = [], missing = [], base = dirOf(main.name), byBase = {}, inlined = 0;
+    var used = [], missing = [], base = dirOf(main.name), byBase = Object.create(null), inlined = 0;
     Object.keys(textFiles).forEach(function (p) { var b = p.replace(/^.*\//, ''); (byBase[b] = byBase[b] || []).push(p); });
     function find(cur, name, prefix) {
       name = name.trim().replace(/^"|"$/g, '');
@@ -14163,8 +15532,158 @@ function _lfxCanonJoin(a, b) {
     return { text: flat, used: used, missing: missing };
   }
 
-  /** Synchronous core of convert(); returns { docxBytes, fileName, report, stats }. */
-  function convertSync(files, opts) {
+  // ── R260 item 7: figures ─────────────────────────────────────────────────────
+  var IMG_EXT = /\.(png|jpe?g)$/i, FIG_EXT = /\.(png|jpe?g|pdf|eps|ps|svg|gif|bmp|tiff?|webp|mps)$/i;
+  /** PNG / JPEG header → { w, h, dpiX, dpiY } (dpi 0 = not given), or null when the bytes are not one. */
+  function imageInfo(b) {
+    if (!b || b.length < 24) return null;
+    var be32 = function (o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0; };
+    var be16 = function (o) { return (b[o] << 8) | b[o + 1]; };
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) {
+      var info = { type: 'png', w: be32(16), h: be32(20), dpiX: 0, dpiY: 0 };
+      for (var p = 8; p + 12 <= b.length;) {
+        var len = be32(p), type = String.fromCharCode(b[p + 4], b[p + 5], b[p + 6], b[p + 7]);
+        if (type === 'pHYs' && len >= 9 && b[p + 16] === 1) { info.dpiX = be32(p + 8) * 0.0254; info.dpiY = be32(p + 12) * 0.0254; }
+        if (type === 'IDAT' || type === 'IEND') break;
+        p += 12 + len;
+      }
+      return info.w > 0 && info.h > 0 ? info : null;
+    }
+    if (b[0] === 0xFF && b[1] === 0xD8) {
+      var dx = 0, dy = 0;
+      for (var q = 2; q + 9 < b.length;) {
+        if (b[q] !== 0xFF) { q++; continue; }
+        if (b[q + 1] === 0xFF) { q++; continue; }            // R260b: fill bytes (0xFF 0xFF …) before a marker
+        var mk = b[q + 1], sl = be16(q + 2);
+        if (mk === 0xD8 || mk === 0x01 || (mk >= 0xD0 && mk <= 0xD7)) { q += 2; continue; }
+        if (mk === 0xE0 && b[q + 4] === 0x4A && b[q + 5] === 0x46 && b[q + 6] === 0x49 && b[q + 7] === 0x46) {
+          var u = b[q + 11], x = be16(q + 12), y = be16(q + 14);
+          if (u === 1) { dx = x; dy = y; } else if (u === 2) { dx = x * 2.54; dy = y * 2.54; }
+        }
+        if (mk >= 0xC0 && mk <= 0xCF && mk !== 0xC4 && mk !== 0xC8 && mk !== 0xCC) {
+          var hh = be16(q + 5), ww = be16(q + 7);
+          return ww > 0 && hh > 0 ? { type: 'jpeg', w: ww, h: hh, dpiX: dx, dpiY: dy } : null;
+        }
+        if (mk === 0xDA) break;
+        q += 2 + sl;
+      }
+    }
+    return null;
+  }
+  /**
+   * \includegraphics{target} → the uploaded file as pdfTeX would find it: the main file's folder, then each
+   * \graphicspath folder; the name as written, or + .png / .jpg / .jpeg (images first), + .pdf / .eps / .ps; then a
+   * case-only difference, then a unique file of that name anywhere (a loose upload has no folders).
+   * → { kind: 'img', name, ext, bytes, info } | { kind: 'other', name } | null
+   */
+  function imageResolver(files, known, tex, mainName) {
+    var fig = Object.create(null), lower = Object.create(null), byBase = Object.create(null), cache = Object.create(null);   // R260b: keys are the user's names (includegraphics{constructor})
+    files.forEach(function (f) { if (FIG_EXT.test(f.name)) fig[f.name] = f; });
+    // known: names an archive held but did not give (other binaries; { name, big } = over the per-file size cap)
+    (known || []).forEach(function (k) { var n = normPath(typeof k === 'string' ? k : k.name); if (FIG_EXT.test(n) && !fig[n]) fig[n] = { name: n, big: typeof k === 'object' && !!k.big }; });
+    Object.keys(fig).forEach(function (p) { lower[p.toLowerCase()] = lower[p.toLowerCase()] ? '' : p; var b = p.replace(/^.*\//, '').toLowerCase(); (byBase[b] = byBase[b] || []).push(p); });
+    if (!Object.keys(fig).length) return null;
+    var dirs = [''], gp = /\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}/.exec(tex);
+    if (gp) gp[1].replace(/\{([^{}]*)\}/g, function (m, d) { if (d.trim()) dirs.push(d.trim()); });
+    var home = dirOf(mainName);
+    return function (target) {
+      var t = String(target || '').trim().replace(/^"|"$/g, ''); if (!t) return null;
+      if (cache[t] !== undefined) return cache[t];
+      var exts = FIG_EXT.test(t) ? [''] : ['.png', '.jpg', '.jpeg', '.pdf', '.eps', '.ps', '.mps'];
+      var hit = null;
+      for (var pass = 0; pass < 3 && !hit; pass++) {
+        for (var e = 0; e < exts.length && !hit; e++) for (var d = 0; d < dirs.length && !hit; d++) {
+          var p = join(home, join(dirs[d], t + exts[e]));
+          if (pass === 0 && fig[p]) hit = p;
+          else if (pass === 1 && lower[p.toLowerCase()]) hit = lower[p.toLowerCase()];
+          else if (pass === 2) { var bb = byBase[(t + exts[e]).replace(/^.*\//, '').toLowerCase()]; if (bb && bb.length === 1) hit = bb[0]; }
+        }
+      }
+      var r = null;
+      if (hit) {
+        var f = fig[hit];
+        // R260b: the format is what the bytes are (x.jpg holding a PNG is written as image/png), not the extension
+        var ii = !f.big && IMG_EXT.test(hit) && f.bytes ? imageInfo(f.bytes) : null;
+        r = f.big ? { kind: 'big', name: hit } : IMG_EXT.test(hit) && f.bytes ? { kind: 'img', name: hit, ext: ii ? ii.type : 'png', bytes: f.bytes, info: ii } : { kind: 'other', name: hit };
+      }
+      cache[t] = r;
+      return r;
+    };
+  }
+
+  /**
+   * R260l: plain macro definitions from the uploaded .sty / .cls files the paper loads (\usepackage / \RequirePackage /
+   * \documentclass by name, in the .tex or in another uploaded .sty / .cls; standard packages are left out).
+   * Read: \newcommand \renewcommand \providecommand \DeclareRobustCommand (+ [n][default]), \def / \gdef with #1… parameters,
+   * \DeclareMathOperator(*), \newenvironment / \renewenvironment. Never run, only copied as text for the parser — and only
+   * when nothing in it needs TeX's internals: a name or body with @, \catcode, \csname, \expandafter … (see UNSAFE), an
+   * \edef / \xdef, or a page command (pageCmds) is skipped.  → { defs: [statement], files: [{ file, read, skipped }] }
+   */
+  var UNSAFE = /@|\\(?:catcode|csname|endcsname|expandafter|futurelet|afterassignment|aftergroup|noexpand|makeatletter|makeatother|uppercase|lowercase|romannumeral|string|meaning|globaldefs|let|if[A-Za-z]*|fi|else|input|include|RequirePackage|usepackage|ProvidesPackage|NeedsTeXFormat|DeclareOption|ProcessOptions|PassOptionsToPackage|AtBeginDocument|AtEndDocument|newcount|newdimen|newskip|newtoks|newif)(?![A-Za-z])/;
+  var COUNTERISH = /\\(?:arabic|roman|Roman|alph|Alph|fnsymbol|value|the[A-Za-z]+|setcounter|stepcounter|refstepcounter|addtocounter|newcounter|numberwithin|counterwithin)(?![A-Za-z])/;
+  function styMacros(files, tex, report, pageCmds, deps) {
+    var res = { defs: [], files: [] };
+    // a name the converter already handles (in text or in math) keeps the converter's meaning — a class's own \bf, \hss,
+    // imsart's \fnms / \snm author markup, \lettrine … (R260l 35-paper check: reading those made new leaks)
+    var seen = Object.create(null);
+    var known = function (name, env) {
+      var key = (env ? 'E:' : 'C:') + name; if (key in seen) return seen[key];
+      var k = false;
+      try {
+        var w = deps.importParseTex('\\documentclass{article}\\begin{document}' + (env ? '\\begin{' + name + '}x\\end{' + name + '}' : '\\' + name + '{x}') + '\\end{document}', { docx: true }).warnings || [];
+        k = !w.some(function (x) { return env ? /^(unknown_environment|environment_read_as_text)$/.test(x.code) : x.code === 'unknown_command' && (x.detail || {}).cmd === name; });
+        if (!k && !env) { var c = deps.OmmlEngine.convert('\\' + name + '{x}', { display: false, tagMode: 'none' }); k = !(c.warnings || []).some(function (x) { return x.code === 'unknown_command' && x.cmd === name; }); }
+      } catch (e) { k = true; }     // a probe that fails: leave the name to the converter
+      return (seen[key] = k);
+    };
+    var sty = files.filter(function (f) { return /\.(sty|cls)$/i.test(f.name || ''); });
+    if (!sty.length) return res;
+    var texts = Object.create(null); sty.forEach(function (f) { texts[f.name] = decode(f, report).replace(/(^|[^\\])%[^\n]*/g, '$1'); });
+    var used = Object.create(null), reU = /\\(?:usepackage|RequirePackage|documentclass|LoadClass)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g, m;
+    [tex.replace(/(^|[^\\])%[^\n]*/g, '$1')].concat(Object.keys(texts).map(function (k) { return texts[k]; })).forEach(function (t) {
+      reU.lastIndex = 0; while ((m = reU.exec(t))) m[1].split(',').forEach(function (n) { n = n.trim().replace(/^.*\//, ''); if (n) used[n.toLowerCase()] = 1; });
+    });
+    var group = function (t, k) {     // balanced {…} at k (after blanks) → end index, else -1
+      while (k < t.length && /\s/.test(t.charAt(k))) k++;
+      if (t.charAt(k) !== '{') return -1;
+      for (var d = 0, j = k; j < t.length; j++) { var c = t.charAt(j); if (c === '\\') { j++; continue; } if (c === '{') d++; else if (c === '}' && --d === 0) return j + 1; }
+      return -1;
+    };
+    var opt = function (t, k) { var mm = /^\s*\[[^\[\]{}]*\]/.exec(t.slice(k, k + 200)); return mm ? k + mm[0].length : k; };
+    sty.forEach(function (f) {
+      var stem = f.name.replace(/^.*\//, '').replace(/\.(sty|cls)$/i, '');
+      if (!used[stem.toLowerCase()] || STD_PACKAGES[stem]) return;
+      var t = texts[f.name], read = 0, skipped = 0;
+      var re = /\\(newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|newenvironment|renewenvironment|def|gdef|edef|xdef)(?![A-Za-z@])\*?/g;
+      while ((m = re.exec(t))) {
+        var k = re.lastIndex, name = null, e = -1, kind = m[1];
+        if (/def$/.test(kind)) {
+          var nm = /^\s*\\([A-Za-z]+)(?![A-Za-z@])([#\d\s]*)/.exec(t.slice(k, k + 120));
+          if (nm) { name = nm[1]; e = group(t, k + nm[0].length); }
+        } else if (/environment$/.test(kind)) {
+          var en = /^\s*\{\s*([A-Za-z]+\*?)\s*\}/.exec(t.slice(k, k + 120));
+          if (en) { var q = opt(t, opt(t, k + en[0].length)); var e1 = group(t, q); e = e1 > 0 ? group(t, e1) : -1; name = en[1]; }
+        } else {
+          var cn = /^\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+)(?![A-Za-z@]))/.exec(t.slice(k, k + 120));
+          if (cn) { name = cn[1] || cn[2]; e = group(t, kind === 'DeclareMathOperator' ? k + cn[0].length : opt(t, opt(t, k + cn[0].length))); }
+        }
+        if (!name || e < 0) { if (name) skipped++; continue; }
+        var stmt = t.slice(m.index, e);
+        re.lastIndex = e;
+        // numbering stays the converter's counter model (it knows the classes: IEEEtran's TABLE I …): no \the<counter>,
+        // nothing that formats or steps a counter (R260l 35-paper check: IEEEtran's \thetable made "TABLE 1")
+        if (kind === 'edef' || kind === 'xdef' || UNSAFE.test(stmt.slice(m[0].length)) || (pageCmds && name in pageCmds) ||
+            /^the[A-Za-z]/.test(name) || COUNTERISH.test(stmt.slice(m[0].length)) || name === 'baselinestretch' ||   // R260q: the class spacing is read on its own (top level only)
+            known(name, /environment$/.test(kind))) { skipped++; continue; }
+        res.defs.push(stmt.replace(/\s*\n\s*/g, ' ')); read++;
+      }
+      if (read || skipped) res.files.push({ file: f.name.replace(/^.*\//, ''), read: read, skipped: skipped });
+    });
+    return res;
+  }
+
+  /** Synchronous core of convert(); returns { docxBytes, fileName, report, stats }. known = non-text names an archive held. */
+  function convertSync(files, opts, known) {
     opts = opts || {};
     var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     var report = { kept: [], changed: [], dropped: [], needsYou: [] };
@@ -14184,18 +15703,25 @@ function _lfxCanonJoin(a, b) {
         decoded.filter(function (f) { return f.name.replace(/^.*\//, '') === String(opts.mainFile).replace(/^.*[\\/]/, '') && isMain(f.text); })[0] || null;
     }
     if (!main && mains.length > 1) {
-      var incl = {}; decoded.forEach(function (f) { var re = /\\(?:input|include|subfile)\s*\{([^}]*)\}/g, m; while ((m = re.exec(f.text))) incl[m[1].trim().replace(/^.*\//, '').replace(/\.(tex|ltx)$/i, '')] = 1; });
+      var incl = Object.create(null); decoded.forEach(function (f) { var re = /\\(?:input|include|subfile)\s*\{([^}]*)\}/g, m; while ((m = re.exec(f.text))) incl[m[1].trim().replace(/^.*\//, '').replace(/\.(tex|ltx)$/i, '')] = 1; });
       main = mains.filter(function (f) { return /(^|\/)main\.tex$/i.test(f.name); })[0] ||
         mains.filter(function (f) { return !incl[f.name.replace(/^.*\//, '').replace(/\.(tex|ltx)$/i, '')]; }).sort(function (a, b) { return b.text.length - a.text.length; })[0] ||
         mains.slice().sort(function (a, b) { return b.text.length - a.text.length; })[0];
     }
-    main = main || mains[0] || decoded[0];
+    // R260: no file with both — \documentclass can come from an \input file (2507.10920: \input{styles/header.sty} in
+    // main.tex): a .tex with \begin{document} (main.tex first, then the largest) before any other file
+    // (R260b: a commented-out %\begin{document} does not count; the pick is reported like any other guess)
+    var bodies = decoded.filter(function (f) { return /\\begin\s*\{document\}/.test(f.text.split('\n').map(stripComment).join('\n')); });
+    var fallback = !main && !mains.length && bodies.length > 0;
+    main = main || mains[0] || bodies.filter(function (f) { return /(^|\/)main\.tex$/i.test(f.name); })[0] ||
+      bodies.slice().sort(function (a, b) { return b.text.length - a.text.length; })[0] || decoded[0];
+    if (fallback && !opts.mainFile) add(report, 'needsYou', 'main_file_guess', 'No .tex file has both \\documentclass and \\begin{document}; ' + main.name + ' was used.', 1, undefined, { file: main.name, candidates: bodies.map(function (f) { return f.name; }) });
     if (!/\\begin\s*\{document\}/.test(main.text)) throw Tex2DocxError('no_document', 'This file has no \\begin{document} — is it the main file?');
     if (/\\documentclass\s*(\[[^\]]*\])?\s*\{\s*beamer\s*\}/.test(main.text)) throw Tex2DocxError('beamer', 'Slides are not supported.');
     if (mains.length > 1 && !opts.mainFile) add(report, 'needsYou', 'main_file_guess', 'Several .tex files have \\begin{document}; ' + main.name + ' was used.', mains.length - 1, undefined, { file: main.name, candidates: mains.map(function (f) { return f.name; }) });
     // R244: \input / \include / \subfile / \import of files in the set are inlined (as the corpus flattener does); the
     // others keep the parser's input_missing marker
-    var textFiles = {}; files.forEach(function (f) { if (TEXT_EXT.test(f.name)) textFiles[f.name] = f; });
+    var textFiles = Object.create(null); files.forEach(function (f) { if (TEXT_EXT.test(f.name)) textFiles[f.name] = f; });
     var inc = resolveIncludes(main, textFiles, report);
     var tex = inc.text;
     // bibliography: thebibliography in the .tex > .bbl (the main file's own first) > .bib
@@ -14205,7 +15731,7 @@ function _lfxCanonJoin(a, b) {
     var bbls = files.filter(function (f) { return /\.bbl$/i.test(f.name || ''); });
     var bbl = bbls.filter(function (f) { return f.name === stem + '.bbl'; })[0] || null;
     if (!bbl && bbls.length > 1) {
-      var cited = {}; (tex.replace(/(^|[^\\])%[^\n]*/g, '$1').match(/\\cite[a-zA-Z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{[^}]*\}/g) || []).forEach(function (c) { c.replace(/^[^{]*\{|\}$/g, '').split(',').forEach(function (k) { cited[k.trim()] = 1; }); });
+      var cited = Object.create(null); (tex.replace(/(^|[^\\])%[^\n]*/g, '$1').match(/\\(?:auto|Auto|text|Text|paren|Paren|foot|Foot|smart|Smart|super|full)?cite[a-zA-Z]*\*?\s*(?:\[[^\]]*\]\s*){0,2}\{[^}]*\}/g) || []).forEach(function (c) { c.replace(/^[^{]*\{|\}$/g, '').split(',').forEach(function (k) { cited[k.trim()] = 1; }); });
       var score = function (f) { var n = 0, re = /\\bibitem\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}/g, m, t = decode(f, report); while ((m = re.exec(t))) if (cited[m[1].trim()]) n++; return n; };
       bbl = bbls.map(function (f) { return { f: f, s: score(f), home: dirOf(f.name) === dirOf(main.name) ? 1 : 0 }; })
         .sort(function (a, b) { return b.s - a.s || b.home - a.home; })[0].f;
@@ -14213,7 +15739,11 @@ function _lfxCanonJoin(a, b) {
     bbl = bbl || bbls[0];
     var bibs = files.filter(function (f) { return /\.bib$/i.test(f.name || ''); });
     var hasThebib = /\\begin\s*\{thebibliography\}/.test(tex);
-    var bibCmd = /\\bibliography\s*\{[^}]*\}/.exec(tex.replace(/(^|[^\\])%[^\n]*/g, '$1'));
+    var liveTex = tex.replace(/(^|[^\\])%[^\n]*/g, '$1');
+    var bibCmd = BIBCMD_RE.exec(liveTex);
+    // R260 D-5: biblatex names its .bib in the preamble (\addbibresource{refs.bib}); the list may have no command at all
+    var bibRes = /\\addbibresource\s*(?:\[[^\]]*\]\s*)?\{[^}]*\}/.exec(liveTex);
+    var bibMeta = null;
     // R242 B7: an amsrefs bibdiv is turned into thebibliography by the core (the evidence CLI calls the core directly)
     if (!hasThebib && /\\begin\s*\{bibdiv\}/.test(tex)) hasThebib = true;
     if (!hasThebib && bbl) {
@@ -14221,27 +15751,52 @@ function _lfxCanonJoin(a, b) {
       if (/\\begin\s*\{thebibliography\}/.test(bblText)) {
         tex = putBib(tex, bblText, bibCmd);
         hasThebib = true;
-      } else add(report, 'needsYou', 'bbl_unsupported', bbl.name + ' is a biblatex .bbl, which is not supported yet; citations stay unresolved.', 1);
+      } else if (!bibs.length) add(report, 'needsYou', 'bbl_unsupported', bbl.name + ' is a biblatex .bbl, which is not supported yet: add the .bib file to build the reference list.', 1);
     }
     if (!hasThebib && bibs.length && deps.Tex2DocxBib) {
       var bibText = bibs.map(function (f) { return decode(f, report); }).join('\n');
       var built = deps.Tex2DocxBib.thebibliography(tex, bibText, { style: opts.bibStyle || 'numeric' });
       if (built) {
         tex = putBib(tex, built.tex, bibCmd);
-        hasThebib = true;
+        hasThebib = true; bibMeta = built.meta || null;
         add(report, 'changed', 'bib_style_approximated', 'The reference list was built from the .bib in a built-in ' + (opts.bibStyle || 'numeric') + ' style; add the .bbl for the exact journal style.', built.n);
       }
     }
-    if (!hasThebib && bibCmd) add(report, 'needsYou', 'bib_missing', 'Add the .bbl (or .bib) file: citations cannot be resolved without it.', 1, [lineOf(tex, bibCmd.index)]);
+    if (!hasThebib && (bibCmd || bibRes)) add(report, 'needsYou', 'bib_missing', 'Add the .bbl (or .bib) file: citations cannot be resolved without it.', 1, [lineOf(tex, (bibCmd || bibRes).index)]);
     if (inc.used.length) add(report, 'kept', 'includes', 'Files included by ' + main.name + ' were read in place.', inc.used.length, undefined, { files: inc.used.slice(0, 50) });
 
     progress({ stage: 'parse', done: 0, total: 1 });
-    var core = deps.Tex2DocxCore.convertCore(tex, deps, { liveFields: opts.liveFields !== false, onProgress: opts.onProgress ? progress : null });
-    progress({ stage: 'write', done: 0, total: 1 });
     var paper = opts.paper === 'a4' ? 'a4' : 'letter';
+    var resolveImage = imageResolver(files, known, liveTex, main.name);
+    // R260l: commands an uploaded .cls / .sty defines as a page of their own (\makecopyright in yalephd.cls: a centred
+    // notice and \clearpage) — the converter cannot know that page; they are dropped and named in the report, not red
+    var pageCmds = Object.create(null), nPage = 0;
+    // R260q: the line spacing the uploaded class file sets at its top level (yalephd.cls: \RequirePackage{setspace}\doublespacing)
+    var classSpacing = null, dcm = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*([^}\s]+)\s*\}/.exec(tex);
+    files.forEach(function (f) {
+      if (!/\.(cls|sty)$/i.test(f.name || '')) return;
+      var t = decode(f, report).replace(/(^|[^\\])%[^\n]*/g, '$1'), base = f.name.replace(/^.*\//, '');
+      if (dcm && deps.Tex2DocxCore.spacingScan && base.toLowerCase() === dcm[1].toLowerCase() + '.cls') classSpacing = deps.Tex2DocxCore.spacingScan(t);
+      var re = /\\(?:(?:re)?newcommand|providecommand|DeclareRobustCommand)\*?\s*\{?\s*\\([A-Za-z]+)\s*\}?\s*(?:\[\s*\d\s*\]\s*)?(?:\[[^\]]*\]\s*)?\{|\\[gex]?def\s*\\([A-Za-z]+)[^{%\n]*\{/g, m;
+      while ((m = re.exec(t))) {
+        var name = m[1] || m[2], d = 1, j = re.lastIndex;
+        for (; j < t.length && d > 0; j++) { var c = t.charAt(j); if (c === '\\') j++; else if (c === '{') d++; else if (c === '}') d--; }
+        if (/\\(?:clearpage|cleardoublepage|newpage|thispagestyle)(?![A-Za-z])|\\begin\s*\{titlepage\}/.test(t.slice(re.lastIndex, j)) && !(name in pageCmds)) { pageCmds[name] = base; nPage++; }
+      }
+    });
+    // R260l: the macro definitions of the paper's own .sty / .cls (the files it loads, not standard packages) are read
+    // as if written in the preamble — the plain ones only (never run; see styMacros); one Kept row per file
+    var sm = styMacros(files, tex, report, pageCmds, deps);
+    if (sm.defs.length) {
+      var dc = /\\documentclass\s*(?:\[[^\]]*\])?\s*\{[^}]*\}/.exec(tex), at = dc ? dc.index + dc[0].length : 0;
+      tex = tex.slice(0, at) + ' ' + sm.defs.join(' ') + ' ' + tex.slice(at);      // on the \documentclass line: no line moves
+    }
+    sm.files.forEach(function (x) { add(report, 'kept', 'sty_macros', 'Macro definitions read from ' + x.file + '.', x.read, undefined, { file: x.file, skipped: x.skipped }); });
+    var core = deps.Tex2DocxCore.convertCore(tex, deps, { liveFields: opts.liveFields !== false, bibMeta: bibMeta, paper: paper, resolveImage: resolveImage, pageCmds: nPage ? pageCmds : null, onProgress: opts.onProgress ? progress : null, classSpacing: classSpacing });
+    progress({ stage: 'write', done: 0, total: 1 });
     var pv = null, outBlocks = core.blocks;
     if (opts.preview && opts.preview.pages > 0) { pv = previewBlocks(core.blocks, opts.preview.pages, paper); outBlocks = pv.blocks; }
-    var built2 = deps.DocxWriter.build({ title: '', blocks: outBlocks, paper: paper, numbering: core.numbering });
+    var built2 = deps.DocxWriter.build({ title: '', blocks: outBlocks, paper: paper, numbering: core.numbering, media: core.media, layout: core.layout });
     progress({ stage: 'zip', done: 0, total: 1 });
     var entries = Object.keys(built2.parts).map(function (name) { return { name: name, data: built2.parts[name] }; });
     var bytes = deps.Tex2DocxZip.zipStore(entries);
@@ -14250,7 +15805,7 @@ function _lfxCanonJoin(a, b) {
     var MAP = {
       unknown_environment: ['dropped', 'Environments the converter does not know were kept as source text (shown in grey in the document).'],
       unknown_command: ['changed', 'Commands the converter does not know were kept as written, in red.'],
-      graphics_missing: ['changed', 'Figures are placeholders in this version (the caption and number are kept).'],
+      graphics_missing: ['changed', 'Figures are placeholders (the caption and number are kept): add the PNG / JPG figure files, or the project .zip, to insert them.'],
       after_end_document: ['dropped', 'Text after \\end{document} was ignored.'],
       macro_not_expanded: ['changed', 'Some macros could not be expanded and were kept as written.'],
       table_merge_flattened: ['changed', 'Merged table cells were flattened.'],
@@ -14260,12 +15815,12 @@ function _lfxCanonJoin(a, b) {
     // that was not uploaded — keep them visible and say which file to upload.
     // R242 (R241-3): the names come from equations (engine, red) AND running text (parser); when a file is named, its row
     // carries them and the generic unknown_command row is not written (it was a second row for the same commands)
-    var unkSeen = {}, unk = [], mathUnk = 0;
+    var unkSeen = Object.create(null), unk = [], mathUnk = 0;
     Object.keys(core.unknownCmds || {}).forEach(function (c) { unkSeen[c] = 1; unk.push(c); mathUnk += core.unknownCmds[c]; });
     (core.res.warnings || []).forEach(function (w) { var c = w.code === 'unknown_command' && (w.detail || {}).cmd; if (c && !unkSeen[c]) { unkSeen[c] = 1; unk.push(c); } });
     var missing = [];
     if (unk.length) {
-      var uploaded = {}; files.forEach(function (f) { uploaded[String(f.name || '').replace(/^.*[\\/]/, '').toLowerCase()] = 1; });
+      var uploaded = Object.create(null); files.forEach(function (f) { uploaded[String(f.name || '').replace(/^.*[\\/]/, '').toLowerCase()] = 1; });
       var pre = String(main.text).replace(/(^|[^\\])%[^\n]*/g, '$1'); var bd = pre.search(/\\begin\s*\{document\}/); if (bd > 0) pre = pre.slice(0, bd);
       var mm, reP = /\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g;
       while ((mm = reP.exec(pre))) mm[1].split(',').forEach(function (n) {
@@ -14280,30 +15835,64 @@ function _lfxCanonJoin(a, b) {
     (core.res.warnings || []).forEach(function (w) {
       var m = MAP[w.code]; if (!m) return;
       if (w.code === 'unknown_command' && missing.length) return;
+      if (w.code === 'graphics_missing' && resolveImage) return;      // R260 item 7: figure files came with the upload — rows below
+      // R260d W2: \includegraphics{x.pdf} with no figure file in the upload (a loose PDF the page did not read): the core
+      // lists it under its format (R260e S2: figures_not_inserted below, as inside a .zip) — not "add the PNG / JPG files"
+      var gf = w.code === 'graphics_missing' && String((w.detail || {}).file || '');
+      if (gf && FIG_EXT.test(gf) && !IMG_EXT.test(gf)) return;
       var d = w.code === 'unknown_environment' ? { env: (w.detail || {}).env } : undefined;
-      add(report, m[0], w.code, m[1], 1, [(w.detail || {}).line], d);
+      // R260d F2: one row per environment, so the row names it (two rows read the same before: 06_report_large.png)
+      var msg = d && d.env ? 'The converter does not know the environment ' + d.env + '; it was kept as source text (shown in grey in the document).' : m[1];
+      add(report, m[0], w.code, msg, 1, [(w.detail || {}).line], d);
     });
     if (mathUnk && !missing.length) add(report, MAP.unknown_command[0], 'unknown_command', MAP.unknown_command[1], mathUnk);
+    // R260l: class page commands dropped (one row per command), thesis fields written as title-block lines
+    var THESIS_LABEL = { advisor: 'Advisor', supervisor: 'Supervisor', degree: 'Degree', department: 'Department', university: 'University', school: 'School', field: 'Field', program: 'Program', degreemonth: 'date', degreeyear: 'date', prevdegrees: 'previous degrees', thesisdate: 'thesis date', chairman: 'chairman' };
+    var metaLabels = [], metaLines = [];
+    (core.res.warnings || []).forEach(function (w) {
+      var d = w.detail || {};
+      if (w.code === 'class_page_dropped') add(report, 'dropped', 'class_page_dropped', '\\' + d.cmd + ' is defined by ' + d.file + '; its ' + (/copyright/i.test(d.cmd) ? 'copyright page' : 'page') + ' is not reproduced.', 1, [d.line], { cmd: d.cmd, file: d.file });
+      if (w.code === 'thesis_meta') { var lb = THESIS_LABEL[d.cmd] || d.cmd; if (metaLabels.indexOf(lb) < 0) metaLabels.push(lb); metaLines.push(d.line); }
+    });
+    if (metaLabels.length) add(report, 'changed', 'class_title_page', 'The title page of ' + String(core.report.cls || '').trim() + '.cls was not reproduced; ' + metaLabels.join(', ') + (metaLabels.length > 1 ? ' are lines' : ' is a line') + ' of the title block.', metaLines.length, metaLines);
     missing.forEach(function (fname) {
       add(report, 'needsYou', 'local_package_missing', 'This file uses ' + fname + ', which was not uploaded — add it with the .tex. Commands it defines are shown as written, in red.', unk.length, undefined, { file: fname, commands: unk.slice(0, 12) });
     });
+    // R260 item 7: figures — inserted, other formats (PDF / EPS: placeholders, named), unreadable, not in the upload
+    var F = core.report.figs || { inserted: 0, placeholders: [], notInserted: [], unreadable: [] };
+    // R260b: the count is what the file holds (the free preview's cut and a figure in a footnote are not inserted)
+    var inserted = built2.stats.images || 0;
+    if (inserted) add(report, 'kept', 'figures', 'Figures inserted from the uploaded PNG / JPG files.', inserted);
+    var byFmt = Object.create(null);
+    F.notInserted.forEach(function (n) { var e = (/\.([A-Za-z0-9]+)$/.exec(n) || [, 'other'])[1].toUpperCase(); (byFmt[e] = byFmt[e] || []).push(n); });
+    Object.keys(byFmt).sort().forEach(function (e) {
+      add(report, 'changed', 'figures_not_inserted', e + ' figures are not inserted in this version; they are placeholders (the caption and number are kept): ' + byFmt[e].slice(0, 5).join(', ') + (byFmt[e].length > 5 ? ' …' : '') + '.', byFmt[e].length, undefined, { format: e, files: byFmt[e].slice(0, 50) });
+    });
+    if ((F.tooManyPixels || []).length) add(report, 'needsYou', 'figures_too_many_pixels', 'These images have more than 100 megapixels and are placeholders (Word cannot open them reliably): ' + F.tooManyPixels.slice(0, 5).join(', ') + '.', F.tooManyPixels.length, undefined, { files: F.tooManyPixels.slice(0, 50) });
+    if (F.unreadable.length) add(report, 'needsYou', 'figures_unreadable', 'These image files could not be read and are placeholders: ' + F.unreadable.slice(0, 5).join(', ') + '.', F.unreadable.length, undefined, { files: F.unreadable.slice(0, 50) });
+    if (resolveImage && F.placeholders.length) add(report, 'needsYou', 'figures_missing', 'These figures were not in the upload and are placeholders: ' + F.placeholders.slice(0, 5).join(', ') + (F.placeholders.length > 5 ? ' …' : '') + '.', F.placeholders.length, undefined, { files: F.placeholders.slice(0, 50) });
     var s = core.stats;
     var eqs = s.inlineEq + s.displayEq;
     if (eqs) add(report, 'kept', 'equations', 'Equations converted to editable Word equations.', eqs);
     if (s.numberedRows) add(report, 'kept', 'equation_numbers', 'Equation numbers kept' + (opts.liveFields !== false ? ' as live Word fields.' : '.'), s.numberedRows);
-    if (s.refFields) add(report, 'kept', 'references', 'Cross-references kept as live Word fields.', s.refFields);
+    // R260 D-1: plain numbers — the references are links with the number as text
+    if (s.refFields) add(report, 'kept', 'references', opts.liveFields !== false ? 'Cross-references kept as live Word fields.' : 'Cross-references kept as plain numbers that link to their target.', s.refFields);
     if (s.refStatic) add(report, 'changed', 'references_text', 'Cross-references written as text (their target has no Word bookmark).', s.refStatic);
     var L = core.report.lines || {}, K = core.report.keys || {};
     // R237: \input / \include of a file that was not uploaded — its place is marked in the document
-    var inMiss = {}; (core.res.warnings || []).forEach(function (w) { if (w.code === 'input_missing' && w.detail && w.detail.file) inMiss[w.detail.file] = (inMiss[w.detail.file] || 0) + 1; });
+    var inMiss = Object.create(null); (core.res.warnings || []).forEach(function (w) { if (w.code === 'input_missing' && w.detail && w.detail.file) inMiss[w.detail.file] = (inMiss[w.detail.file] || 0) + 1; });
     var listed = missing;                            // already named by a local_package_missing row
     Object.keys(inMiss).forEach(function (fname) {
       if (listed.indexOf(fname) >= 0) return;
       add(report, 'needsYou', 'input_missing', 'This file includes ' + fname + ' — upload it with the .tex. Its place is marked in the document.', inMiss[fname], undefined, { file: fname });
     });
+    // R260h N3: a label inside a \blfootnote (no number to print)
+    if (s.refBlankNote) add(report, 'needsYou', 'ref_blank_note', 'References to a label inside an unnumbered footnote (\\blfootnote) are shown as ?? (in red): that note has no number.', s.refBlankNote, L.ref_blank_note, { keys: K.ref_blank_note || [] });
     if (s.refUndefined) add(report, 'needsYou', 'ref_undefined', 'References to labels that do not exist are shown as ?? (in red).', s.refUndefined, L.ref_undefined, { keys: K.ref_undefined || [] });
     if (s.cites) add(report, 'kept', 'citations', 'Citations linked to the reference list.', s.citeKeys - s.citeUnresolved);
     if (s.citeUnresolved) add(report, 'needsYou', 'cite_unresolved', 'Citations without a reference-list entry are shown as ? (in red).', s.citeUnresolved, L.cite_unresolved, { keys: K.cite_unresolved || [] });
+    // R260d: a command in a \tag the converter could not print as a character (it is in the number as written)
+    if (s.tagCommands) add(report, 'changed', 'tag_command', (s.tagCommands === 1 ? 'An equation tag holds a command the converter does not know, kept as written: ' : 'Equation tags hold commands the converter does not know, kept as written: ') + (K.tag_command || []).slice(0, 8).join(' ') + '.', s.tagCommands, L.tag_command, { commands: K.tag_command || [] });
     if (s.footnotes) add(report, 'kept', 'footnotes', 'Footnotes kept as Word footnotes.', s.footnotes);
     if (s.theorems) add(report, 'kept', 'theorems', 'Theorem-like environments kept with their numbers.', s.theorems);
     if (core.report.issues.amsrefs) add(report, 'changed', 'bib_style_approximated', 'The amsrefs reference list was written in a built-in style; labels and order follow amsrefs.', core.report.issues.amsrefs);
@@ -14312,6 +15901,7 @@ function _lfxCanonJoin(a, b) {
     var stats = { ms: ms, equations: eqs, displayEquations: s.displayEq, numberedEquations: s.numberedRows, refs: s.refs, refsLive: s.refFields,
       refsUndefined: s.refUndefined, citations: s.citeKeys, citationsResolved: s.citeKeys - s.citeUnresolved, bibItems: core.report.bib ? core.report.bib.items : 0,
       footnotes: s.footnotes, tables: built2.stats.tables || 0, figures: (core.res.warnings || []).filter(function (w) { return w.code === 'graphics_missing'; }).length,
+      figuresInserted: built2.stats.images || 0, images: built2.stats.images || 0,
       theorems: s.theorems, headings: s.headingsNumbered, fields: (built2.stats.seqFields || 0) + (built2.stats.refFields || 0),
       estPages: previewBlocks(core.blocks, 1e9, paper).totalEstPages,
       previewCut: pv ? { blocks: pv.cut, estPages: pv.estPages, totalEstPages: pv.totalEstPages } : null,
@@ -14340,7 +15930,8 @@ function _lfxCanonJoin(a, b) {
   // free preview kept the whole document
   function textLines(runs, chars) {
     var n = 0, cur = 0;
-    (function walk(rr) { (rr || []).forEach(function (r) { if (!r) return; if (r.t === 'br') { n += Math.max(1, Math.ceil(cur / chars)); cur = 0; } else if (r.t === 't') cur += (r.s || '').length; else if (r.t === 'm') cur += EST.mathChars; else if (r.t === 'fld') cur += (r.text || '').length; else if (r.runs) walk(r.runs); }); })(runs);
+    // R260 item 7: an image is as many lines as it is tall (Letter: 50 lines in 9 in = 164 592 EMU a line)
+    (function walk(rr) { (rr || []).forEach(function (r) { if (!r) return; if (r.t === 'img') { n += Math.ceil((r.cy || 0) / 164592); return; } if (r.t === 'br') { n += Math.max(1, Math.ceil(cur / chars)); cur = 0; } else if (r.t === 't') cur += (r.s || '').length; else if (r.t === 'm') cur += EST.mathChars; else if (r.t === 'fld') cur += (r.text || '').length; else if (r.runs) walk(r.runs); }); })(runs);
     return n + Math.max(1, Math.ceil(cur / chars));
   }
   function rowLines(row, cols, W, pg) {
@@ -14370,7 +15961,7 @@ function _lfxCanonJoin(a, b) {
     var lines = textLines(b.runs, pg.chars);
     if (/^Heading/.test(b.style || '')) return lines + EST.heading;
     if (b.style === 'Title') return lines + EST.title;
-    if (b.style === 'Caption') return lines + EST.caption;
+    if (/^Caption/.test(b.style || '')) return lines + EST.caption;   // R260l: + Caption Figure / Caption Table
     if (b.style === 'Bibliography') return lines + EST.bibGap;
     return lines + EST.paraGap;
   }
@@ -14410,7 +16001,7 @@ function _lfxCanonJoin(a, b) {
     var kept = blocks.slice(0, cut);
     if (split && cut > 0 && blocks[cut - 1].t === 'tbl') kept[cut - 1] = split;
     // the reference list: only what the kept part cites
-    var cited = {};
+    var cited = Object.create(null);
     walkRuns(kept, function (r) { if (r.t === 'link' && /^_Bib/.test(r.anchor || '')) cited[r.anchor] = 1; });
     var bib = [];
     if (firstBib >= 0) {
@@ -14426,7 +16017,7 @@ function _lfxCanonJoin(a, b) {
       ' (estimated). Unlock the full document with a LaTeXFlow license at mathsystem.dev/latexflow/tex-to-docx/' }] };
     var out = kept.concat([box], bib);
     // references to targets that are not in the preview keep their number as text (a REF to a missing bookmark is an error in Word)
-    var names = {};
+    var names = Object.create(null);
     walkRuns(out, function (r) { if (r.t === 'bm' && r.name) names[r.name] = 1; });
     walkRuns(out, function (r) {
       if (r.t === 'fld' && /^(REF|PAGEREF)\s/.test(r.instr || '')) {
@@ -14455,6 +16046,7 @@ function _lfxCanonJoin(a, b) {
         if (r.t === 'fld') return esc(r.text || '');
         if (r.t === 'fn') return '<sup>*</sup>';
         if (r.t === 'br') return '<br>';
+        if (r.t === 'img') return '<span class="fig">[Figure]</span>';
         return r.runs ? runs(r.runs) : '';
       }).join('');
     };
@@ -14468,6 +16060,7 @@ function _lfxCanonJoin(a, b) {
       else if (b.t === 'eqrows') out.push('<p class="eq">' + b.rows.map(function (r) { return '<span class="m">' + esc(mathText(r.omml)) + '</span>' + (r.num ? ' <span class="n">(' + runs(r.num.runs) + ')</span>' : ''); }).join('<br>') + '</p>');
       else if (b.t === 'tbl') out.push('<table>' + b.rows.map(function (r) { return '<tr>' + r.cells.filter(function (c) { return c.vmerge !== 'continue'; }).map(function (c) { return '<td' + (c.span > 1 ? ' colspan="' + c.span + '"' : '') + '>' + runs(c.runs) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>');
       else if (b.t === 'toc') out.push('<p class="toc">[Table of contents]</p>');
+      else if (b.t === 'lof') out.push('<h2>' + runs(b.title) + '</h2><p class="toc">[' + (b.kind === 'table' ? 'List of tables' : b.kind === 'figure' ? 'List of figures' : 'List') + ']</p>');   // R260l
     }
     return out.join('\n');
   }
@@ -14489,10 +16082,11 @@ function _lfxCanonJoin(a, b) {
       return read.then(function (g) {
         if (!A || !A.isArchive(g.name) || typeof g.text === 'string') return [g];
         return A.unpack(g.bytes, g.name).then(function (res) {
-          var top = {}; res.files.forEach(function (x) { top[x.name.split('/')[0]] = 1; });
+          var top = Object.create(null); res.files.forEach(function (x) { top[x.name.split('/')[0]] = 1; });
           // an archive whose every file sits in one top folder (Overleaf / GitHub zips): the folder is dropped
           var keys = Object.keys(top), strip = keys.length === 1 && res.files.every(function (x) { return x.name.indexOf('/') > 0; }) ? keys[0] + '/' : '';
-          archives.push({ name: g.name, files: res.files.length, skipped: res.skipped, names: res.names || {} });
+          var cut = function (x) { return strip && x.indexOf(strip) === 0 ? x.slice(strip.length) : x; };
+          archives.push({ name: g.name, files: res.files.length, skipped: res.skipped, names: res.names || {}, binary: ((res.all || res.names || {}).binary || []).map(cut), big: ((res.all || res.names || {}).big || []).map(cut) });   // R260b: every name (lookup), not the shown 20
           return res.files.map(function (x) { return { name: strip && x.name.indexOf(strip) === 0 ? x.name.slice(strip.length) : x.name, bytes: x.bytes }; });
         });
       });
@@ -14505,22 +16099,31 @@ function _lfxCanonJoin(a, b) {
   function convert1(g, opts) {
     var files = g.files;
     // R247 nit: the same path from two uploads (main.tex in two archives) — the last one is used; say so
-    var seen = {}, dups = [];
+    var seen = Object.create(null), dups = [];
     files.forEach(function (f) { var n = normPath(f.name); if (seen[n] && dups.indexOf(n) < 0) dups.push(n); seen[n] = 1; });
     var skippedTex = [];                // R247 S8: .tex files an archive could not give us, by reason
     g.archives.forEach(function (a) { ['big', 'other', 'encrypted'].forEach(function (k) { (a.names[k] || []).forEach(function (n) { if (/\.(tex|ltx)$/i.test(n)) skippedTex.push(n + (k === 'big' ? ' (too large)' : k === 'encrypted' ? ' (encrypted)' : ' (not readable: link or unsupported compression)')); }); }); });
     return new Promise(function (resolve, reject) {
       try {
         var r;
-        try { r = convertSync(files, opts); } catch (e0) {
+        var known = []; g.archives.forEach(function (a) { known = known.concat(a.binary || [], (a.big || []).map(function (n) { return { name: n, big: true }; })); });
+        // R260d W2: opts.otherFiles = names of loose files the page did not read (fig1.pdf): \includegraphics{fig1} then
+        // finds a PDF figure (figures_not_inserted), as when the same file sits in a .zip
+        if (opts && Array.isArray(opts.otherFiles)) known = known.concat(opts.otherFiles.slice(0, deps.Tex2DocxArchive ? deps.Tex2DocxArchive.LIMITS.entries : 5000).filter(function (n) { return typeof n === 'string' && n; }));   // R260e N6: capped like an archive's entries
+        try { r = convertSync(files, opts, known); } catch (e0) {
           if (e0 && e0.code === 'no_tex' && skippedTex.length) throw Tex2DocxError('no_tex', 'No .tex could be read from the archive: ' + skippedTex.slice(0, 5).join(', ') + '.');
           throw e0;
         }
         if (dups.length) add(r.report, 'needsYou', 'duplicate_files', 'The same file came more than once; the last copy was used: ' + dups.slice(0, 5).join(', ') + '.', dups.length, undefined, { files: dups.slice(0, 50) });
         g.archives.forEach(function (a) {
           var sk = a.skipped, nm = a.names;
-          if (sk.binary) add(r.report, 'changed', 'archive_files_skipped', a.name + ': images and other non-text files were not unpacked (figures are placeholders in this version).', sk.binary, undefined, { archive: a.name });
-          if (sk.big) add(r.report, 'needsYou', 'archive_files_too_large', a.name + ': files over the size limit were left out: ' + (nm.big || []).slice(0, 5).join(', ') + '.', sk.big, undefined, { archive: a.name, files: nm.big || [] });
+          if (sk.binary) add(r.report, 'changed', 'archive_files_skipped', a.name + ': files other than text and PNG / JPG images (PDF / EPS figures, fonts, …) were not unpacked.', sk.binary, undefined, { archive: a.name });
+          // R260c: one code, two reasons — a file over the per-file cap, or an image past the images' total (detail.reason)
+          // R260d W1: an image's cap is 64 MB (as a loose upload), a text file's 8 MB — the row says the one that applies
+          var bigImg = sk.bigImg || 0, bigAll = sk.big || 0;   // R260e N2: every skip (the archive's flag), not the 20 shown names
+          var capTxt = !bigImg ? 'files over the 8 MB per-file limit' : bigImg === bigAll ? 'images over the 64 MB per-image limit' : 'files over the per-file limit (8 MB; 64 MB for an image)';
+          if (sk.big) add(r.report, 'needsYou', 'archive_files_too_large', a.name + ': ' + capTxt + ' were left out: ' + (nm.big || []).slice(0, 5).join(', ') + '.', sk.big, undefined, { archive: a.name, reason: 'per_file', files: nm.big || [] });
+          if (sk.budget) add(r.report, 'needsYou', 'archive_files_too_large', a.name + ': images were left out because the images together pass the 96 MB total: ' + (nm.budget || []).slice(0, 5).join(', ') + '.', sk.budget, undefined, { archive: a.name, reason: 'total', files: nm.budget || [] });
           if (sk.other) add(r.report, 'needsYou', 'archive_files_unreadable', a.name + ': files that are links or use an unsupported compression were left out: ' + (nm.other || []).slice(0, 5).join(', ') + '.', sk.other, undefined, { archive: a.name, files: nm.other || [] });
           if (sk.unsafe || sk.encrypted) add(r.report, 'dropped', 'archive_files_refused', a.name + ': files with unsafe paths or encryption were left out.', sk.unsafe + sk.encrypted, undefined, { archive: a.name, files: nm.encrypted || [] });
         });
@@ -14540,6 +16143,6 @@ function _lfxCanonJoin(a, b) {
 }).call(__lfx);
 var __api = __lfx.Tex2DocxApi ? __lfx.Tex2DocxApi({ importParseTex: importParseTex, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxZip: __lfx.Tex2DocxZip, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive }) : null;
 var __license = __lfx.Tex2DocxLicense ? __lfx.Tex2DocxLicense({ judge: _lfxLsJudge, LFX_LS: LFX_LS, LFX_VARIANTS: LFX_VARIANTS }) : null;
-return { importParseTex: importParseTex, importWarningMessage: importWarningMessage, IMPORT_WARNING_TEXT: IMPORT_WARNING_TEXT, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, convert: __api && __api.convert, Tex2DocxError: __api && __api.Tex2DocxError, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive, license: __license, version: "849aa6f", sources: {"src/ExportText.gs":"6148d9b2f55f","src/ExportEquation.gs":"19dd14f1825d","src/ExportEmit.gs":"dd60725e432b","src/LicenseLS.gs":"26ec871c7e3f","src/ExportSelfTestData.gs":"6df6b6bd8a87","src/ImportText.gs":"f13da45be21b","src/ImportParse.gs":"2d78ebc4beaf","src/ImportPlan.gs":"eea67b47952e","src/ExportTree.gs":"6e234eb3411f","src/LfxPath.gs":"d5a9b319afe6","engine/omml/src/omml-engine.js":"258673e6e458","engine/docx/src/docx-writer.js":"09e821cc4f81","engine/docx/src/tex2docx-core.js":"44be8b323109","engine/docx/src/zip.js":"e32c65171933","engine/docx/src/bib.js":"f83b5b7464af","engine/docx/src/license-web.js":"d770843c9e0a","engine/docx/src/archive.js":"92c175bf71d1","engine/docx/src/tex2docx.js":"8e97cd7f555b"} };
+return { importParseTex: importParseTex, importWarningMessage: importWarningMessage, IMPORT_WARNING_TEXT: IMPORT_WARNING_TEXT, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, convert: __api && __api.convert, Tex2DocxError: __api && __api.Tex2DocxError, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive, license: __license, version: "751c8de", sources: {"src/ExportText.gs":"6148d9b2f55f","src/ExportEquation.gs":"19dd14f1825d","src/ExportEmit.gs":"dd60725e432b","src/LicenseLS.gs":"26ec871c7e3f","src/ExportSelfTestData.gs":"6df6b6bd8a87","src/ImportText.gs":"f13da45be21b","src/ImportParse.gs":"3ee8b501a46f","src/ImportPlan.gs":"eea67b47952e","src/ExportTree.gs":"6e234eb3411f","src/LfxPath.gs":"d5a9b319afe6","engine/omml/src/omml-engine.js":"258673e6e458","engine/docx/src/docx-writer.js":"ec6a2a23338e","engine/docx/src/tex2docx-core.js":"08547e60c0fa","engine/docx/src/zip.js":"e32c65171933","engine/docx/src/bib.js":"daa8f7cb4d19","engine/docx/src/license-web.js":"d770843c9e0a","engine/docx/src/archive.js":"e7b5fd5c9b5a","engine/docx/src/tex2docx.js":"41fe7bece359"} };
 })();
 if (typeof module === "object" && module && module.exports) module.exports = Tex2Docx;

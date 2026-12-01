@@ -5,13 +5,11 @@
 <!-- R248 (S5): what this page may load and where it may send. connect-src = LS licence API + GA4 only, so even a bug
      cannot post a file anywhere else. R249: lemon.js host + frame-src for the LS checkout overlay. script-src hashes = the two inline scripts: dev/page-check.js --write after
      editing them (sync-landing runs --check and refuses a stale hash). The worker is a blob: and inherits this policy. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-qY8is18yJ+NWxp6AGeiDN52g11HFmD/hbCsUyowv0kk='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-ZDtgo4/M6toNi44Y/5KbGerTioBdXDL7t/L3bhR1kQk='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LaTeXFlow · LaTeX to Word: Convert a .tex File to an Editable .docx</title>
 <meta name="description" content="Convert a LaTeX (.tex) file to a Word .docx in your browser. Equations become editable Word equations, numbers and cross-references carry over, and a report lists everything that changed." />
 <link rel="canonical" href="https://mathsystem.dev/latexflow/tex-to-docx/" />
-<!-- R211: 품질 게이트(plan §7) 통과 전까지 색인 금지. 출시 때 이 줄을 지운다. -->
-<meta name="robots" content="noindex" />
 
 <!-- JSZip 은 Worker 안에서만 쓴다 (importScripts) — 여기서는 URL 만 넘긴다 -->
 
@@ -113,9 +111,19 @@
   #drop-zone .big   { font-size: 17px; margin-bottom: 4px; }
   #drop-zone .small { font-size: 15px; color: var(--text-hint); }
   #drop-zone code { font-size: 14px; }
+  /* R260m: while a conversion runs the drop box and the file list are greyed and do not respond */
+  .card.is-busy #drop-zone, .card.is-busy .file-row { opacity: 0.5; cursor: default; }
+  .card.is-busy #drop-zone:hover { border-color: var(--border-strong); background: var(--bg-card); }
+  .card.is-busy .file-row { pointer-events: none; }
+  #upload-stage { margin-bottom: 0; }
+  #run-slot > section { margin-top: 32px; }
+  #gallery { margin: 40px auto 24px; }
 
   .subnote { font-size: 15px; color: var(--text-muted); margin-top: 12px; display: flex; align-items: center; gap: 6px; }
   .subnote i { color: var(--badge-live-text); font-size: 17px; }
+  .subnote-help { display: block; }                    /* R260m: the Overleaf how-to line, text + link */
+  .subnote-help a { color: var(--accent); text-decoration: none; border-bottom: 1px solid var(--border); }   /* as .info a */
+  .subnote-help + .subnote { margin-top: 4px; }
 
   .file-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; align-items: center; }
   .file-chip {
@@ -230,6 +238,12 @@
   .shot-open { display: block; cursor: zoom-in; border: 0.5px solid var(--border-soft); border-radius: 6px; overflow: hidden; background: var(--white); }
   .shot img { display: block; width: 100%; height: auto; }
   .shot figcaption { font-size: 14px; color: var(--ink-600); margin-top: 8px; }
+  /* R260 autoplay: the shots share one grid cell (box = tallest shot, no layout shift) and crossfade.
+     Only while .auto is set - reduced motion never gets it and stays on plain [hidden] tabs.
+     display !important beats the global [hidden] rule (more specific); visibility keeps the shown-to-layout shot unreachable. */
+  .shots.auto .shot-stage { display: grid; }
+  .shots.auto .shot { grid-area: 1 / 1; align-self: start; opacity: 1; visibility: visible; transition: opacity .6s ease, visibility 0s; }
+  .shots.auto .shot[hidden] { display: block !important; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .6s ease, visibility 0s linear .6s; }
   .shot-numbers { font-size: 14px; color: var(--text-muted); margin-top: 10px; padding-top: 10px; border-top: 0.5px solid var(--border-soft); }
   .shot-dialog { border: 0; padding: 0; width: 96vw; max-width: 96vw; max-height: 94vh; background: var(--white); border-radius: 8px; overflow-x: hidden; overflow-y: auto; }
   .shot-dialog::backdrop { background: rgba(20, 20, 20, .72); }
@@ -374,16 +388,16 @@
       <span class="beta-pill">Beta</span>
       <h1 class="hero-h1">Turn a .tex file into a Word document.</h1>
       <p class="hero-sub">Equations you can edit in Word, with their numbers.</p>
-      <p class="hero-desc">Drop your LaTeX source. The full report and the first 3 pages are free. Equations become Word equations, cross-references and citations carry over, and a report shows what was kept, what changed, and what needs you.</p>
+      <p class="hero-desc">Drop your .tex file or the project .zip. The full report and the first 3 pages are free. Equations become Word equations, cross-references and citations carry over, and a report shows what was kept, what changed, and what needs you.</p>
     </div>
 
     <div class="card">
-      <div id="drop-zone" role="button" tabindex="0" aria-label="Choose .tex files or a project archive">
+      <div id="drop-zone" role="button" tabindex="0" aria-label="Choose .tex files or a project .zip">
         <div class="doc-icon" aria-hidden="true"><i class="ti ti-file-upload"></i></div>
-        <div class="big">Drop your <code>.tex</code> files here</div>
-        <div class="small">or click to choose · add the <code>.bbl</code> or <code>.bib</code> too · an Overleaf or arXiv source archive works as is</div>
+        <div class="big">Drop your project <code>.zip</code> here — or a single <code>.tex</code> file</div>
+        <div class="small">or click to choose · zip the whole project folder so figures, <code>.bib</code> and <code>\input</code> files come along · <code>.tar.gz</code> works too</div>
       </div>
-      <input type="file" id="file-input" accept=".tex,.ltx,.bib,.bbl,.sty,.cls,.def,.txt,.tikz,.zip,.tar,.gz,.tgz" multiple hidden />
+      <input type="file" id="file-input" accept=".tex,.ltx,.bib,.bbl,.sty,.cls,.def,.txt,.tikz,.png,.jpg,.jpeg,.zip,.tar,.gz,.tgz" multiple hidden />
       <input type="file" id="bib-input" accept=".bib,.bbl" multiple hidden />
 
       <div class="file-row" id="file-row" hidden></div>
@@ -425,64 +439,51 @@
       <div id="license-line" class="license-line" hidden></div>
     </div>
 
-    <div class="trust-badges" aria-label="What you get">
-      <span class="badge"><i class="ti ti-math" aria-hidden="true"></i> Editable Word equations</span>
-      <span class="badge"><i class="ti ti-list-numbers" aria-hidden="true"></i> Numbers and cross-references</span>
-      <span class="badge"><i class="ti ti-report" aria-hidden="true"></i> A report of every change</span>
-    </div>
+  </section>
 
-    <section class="info" aria-label="About the converter">
-      <h2>What carries over</h2>
-      <ul>
-        <li>Inline and display math, including <code>equation</code>, <code>align</code>, <code>gather</code>, <code>cases</code> and matrices, as editable Word equations.</li>
-        <li>Section, equation, theorem, figure and table numbers, and <code>\ref</code> / <code>\eqref</code> as Word cross-references.</li>
-        <li>Citations and the bibliography from your <code>.bbl</code> (or a built-in style from your <code>.bib</code>).</li>
-        <li>Headings, lists, tables with merged cells, footnotes, and your own <code>\newcommand</code> macros.</li>
-        <li>Multi-file papers: <code>\input</code>, <code>\include</code>, <code>\subfile</code> and <code>\import</code> files are read in place, from the files or the <code>.zip</code> / <code>.tar.gz</code> you drop.</li>
-      </ul>
-      <h2>What does not, yet</h2>
-      <p>Images are marked with a placeholder for now (they are not unpacked from an archive), and TikZ drawings and slides (<code>beamer</code>) are not converted. Every gap is listed in the report and marked inside the document, so nothing goes missing silently.</p>
-      <h2>Privacy</h2>
-      <p>The conversion runs in your browser. We never share your files or data externally without your consent. <span id="privacy-key">If you enter a license key, only the key and a random id for this browser are sent to our payment provider (<span id="pay-name">Polar</span>) to check it.</span> See the <a href="https://mathsystem.dev/latexflow/privacy/">Privacy Policy</a>.</p>
+  <!-- R260m (user 11-27): progress, failure and result in one slot between the drop box and the gallery;
+       hidden before the first conversion. The drop box and the gallery stay on screen. -->
+  <div id="run-slot" hidden>
+    <!-- ③ 진행 -->
+    <section id="progress-stage" hidden>
+      <div class="progress-card">
+        <div class="doc" id="progress-doc"></div>
+        <ol class="steps-list" id="steps-list">
+          <li data-stage="read"><span class="dot"></span><span>Reading</span></li>
+          <li data-stage="parse"><span class="dot"></span><span>Parsing</span></li>
+          <li data-stage="equations"><span class="dot"></span><span>Equations <span class="count" id="eq-count"></span></span></li>
+          <li data-stage="write"><span class="dot"></span><span>Writing</span></li>
+        </ol>
+        <div class="bar" id="eq-bar" hidden><span></span></div>
+      </div>
     </section>
-  </section>
 
-  <!-- ③ 진행 -->
-  <section id="progress-stage" hidden>
-    <div class="progress-card">
-      <div class="doc" id="progress-doc"></div>
-      <ol class="steps-list" id="steps-list">
-        <li data-stage="read"><span class="dot"></span><span>Reading</span></li>
-        <li data-stage="parse"><span class="dot"></span><span>Parsing</span></li>
-        <li data-stage="equations"><span class="dot"></span><span>Equations <span class="count" id="eq-count"></span></span></li>
-        <li data-stage="write"><span class="dot"></span><span>Writing</span></li>
-      </ol>
-      <div class="bar" id="eq-bar" hidden><span></span></div>
-    </div>
-  </section>
+    <!-- 실패 -->
+    <section id="fail-stage" hidden>
+      <div class="fail-card" id="fail-card"></div>
+      <div class="actions"><button type="button" class="btn-primary" id="btn-fail-retry" hidden><i class="ti ti-refresh" aria-hidden="true"></i>Try again</button><button type="button" class="btn-ghost" id="btn-fail-back"><i class="ti ti-arrow-left" aria-hidden="true"></i>Try another file</button></div>
+    </section>
 
-  <!-- 실패 -->
-  <section id="fail-stage" hidden>
-    <div class="fail-card" id="fail-card"></div>
-    <div class="actions"><button type="button" class="btn-primary" id="btn-fail-retry" hidden><i class="ti ti-refresh" aria-hidden="true"></i>Try again</button><button type="button" class="btn-ghost" id="btn-fail-back"><i class="ti ti-arrow-left" aria-hidden="true"></i>Try another file</button></div>
-  </section>
+    <!-- ④–⑥ 결과 -->
+    <section id="result-stage" hidden>
+      <div class="toolbar">
+        <span class="doc" id="result-doc"></span>
+        <label class="main-pick" id="main-pick-row" hidden><span>Main file</span> <select id="main-pick" aria-label="Main file"></select></label>
+        <span class="counts" id="result-counts"></span>
+        <span class="spacer"></span>
+        <button type="button" class="btn-ghost" id="btn-reset">Start over</button>
+      </div>
 
-  <!-- ④–⑥ 결과 -->
-  <section id="result-stage" hidden>
-    <div class="toolbar">
-      <span class="doc" id="result-doc"></span>
-      <label class="main-pick" id="main-pick-row" hidden><span>Main file</span> <select id="main-pick" aria-label="Main file"></select></label>
-      <span class="counts" id="result-counts"></span>
-      <span class="spacer"></span>
-      <button type="button" class="btn-ghost" id="btn-reset">Start over</button>
-    </div>
+      <!-- ⑤ 다운로드 / 잠금 카드 -->
+      <div id="dl-area"></div>
 
-    <!-- ⑤ 다운로드 / 잠금 카드 -->
-    <div id="dl-area"></div>
+      <div class="section-label">Conversion report</div>
+      <div class="report" id="report"></div>
 
-    <div class="section-label">Conversion report</div>
-    <div class="report" id="report"></div>
+    </section>
+  </div>
 
+  <section id="gallery" aria-label="Side by side in Word">
     <!-- R257: data-proofer-ignore on the lazy images (no src until shown) - the blog build's html-proofer rejects a src-less <img>.
          R255 (user): side-by-side Word shots of the free route vs ours, where the HTML preview was (R254). Not a sales
          element - shown in Phase A too. Inline 1200 px webp; click = the 2000 px webp in a <dialog> (R257: no png fallbacks).
@@ -496,6 +497,7 @@
         <button type="button" role="tab" class="shot-tab" id="shot-tab-3" aria-controls="shot-3" aria-selected="false" tabindex="-1">Live fields</button>
         <button type="button" role="tab" class="shot-tab" id="shot-tab-4" aria-controls="shot-4" aria-selected="false" tabindex="-1">Equations</button>
       </div>
+      <div class="shot-stage">
       <figure class="shot" role="tabpanel" id="shot-0" aria-labelledby="shot-tab-0">
         <a class="shot-open" href="shots/01_numbering_large.webp" target="_blank" rel="noopener" aria-label="Open a larger image">
           <img data-proofer-ignore data-src="shots/01_numbering.webp" width="1200" height="467" alt="The same half page in Word: the free converter drops section and equation numbers and the citation and leaves ‘[eqn:schur]’ and raw LaTeX; LaTeXFlow shows sections 1–2, citation [1], equations (1)–(3) and ‘Eq. (1)’.">
@@ -526,12 +528,36 @@
         </a>
         <figcaption>A system of differential equations in Word: the free converter leaves it as raw LaTeX source; LaTeXFlow shows it as an editable, numbered Word equation (2).</figcaption>
       </figure>
+      </div>
       <p class="shot-numbers">Tested on 53 papers it had never seen: equation numbers 96.1% vs 0.0%, references 93.6% vs 25.5%, citations 92.2% vs 8.2%.</p>
     </div>
     <dialog class="shot-dialog" id="shot-dialog" aria-label="Larger image">
       <button type="button" class="shot-close" id="shot-close" aria-label="Close"><i class="ti ti-x" aria-hidden="true"></i></button>
       <img id="shot-large" alt="" data-proofer-ignore>
     </dialog>
+  </section>
+
+  <section id="page-rest">
+    <div class="trust-badges" aria-label="What you get">
+      <span class="badge"><i class="ti ti-math" aria-hidden="true"></i> Editable Word equations</span>
+      <span class="badge"><i class="ti ti-list-numbers" aria-hidden="true"></i> Numbers and cross-references</span>
+      <span class="badge"><i class="ti ti-report" aria-hidden="true"></i> A report of every change</span>
+    </div>
+
+    <section class="info" aria-label="About the converter">
+      <h2>What carries over</h2>
+      <ul>
+        <li>Inline and display math, including <code>equation</code>, <code>align</code>, <code>gather</code>, <code>cases</code> and matrices, as editable Word equations.</li>
+        <li>Section, equation, theorem, figure and table numbers, and <code>\ref</code> / <code>\eqref</code> as Word cross-references.</li>
+        <li>Citations and the bibliography from your <code>.bbl</code> (or a built-in style from your <code>.bib</code>).</li>
+        <li>Headings, lists, tables with merged cells, footnotes, and your own <code>\newcommand</code> macros.</li>
+        <li>Multi-file papers: <code>\input</code>, <code>\include</code>, <code>\subfile</code> and <code>\import</code> files are read in place, from the files or the <code>.zip</code> / <code>.tar.gz</code> you drop.</li>
+      </ul>
+      <h2>What does not, yet</h2>
+      <p>PNG and JPG figures are placed in the Word file; PDF and EPS figures are placeholders for now. TikZ drawings and slides (<code>beamer</code>) are not converted. Every gap is listed in the report and marked inside the document, so nothing goes missing silently.</p>
+      <h2>Privacy</h2>
+      <p>The conversion runs in your browser. We never share your files or data externally without your consent. <span id="privacy-key">If you enter a license key, only the key and a random id for this browser are sent to our payment provider (<span id="pay-name">Polar</span>) to check it.</span> See the <a href="https://mathsystem.dev/latexflow/privacy/">Privacy Policy</a>.</p>
+    </section>
   </section>
 
 </div>
@@ -577,6 +603,7 @@ self.onmessage = async function (ev) {
         paper: m.options.paper, liveFields: m.options.liveFields, bibStyle: m.options.bibStyle,
         mainFile: m.options.mainFile || undefined,                                     // R245: the user's main-file pick
         preview: m.options.preview || undefined,                                       // R213: { pages: 3 } on the free path
+        otherFiles: m.options.otherFiles || undefined,                                 // R260d: names of loose files not read (no bytes)
         onProgress: function (p) {
           self.postMessage({ type: 'progress', id: m.id, stage: p.stage === 'zip' ? 'write' : p.stage, done: p.done, total: p.total });
         },
@@ -789,7 +816,6 @@ const PAY_WORKER = PAY_PROVIDER === 'polar'
   ? { provider: 'polar', api: POLAR.api, orgId: POLAR.orgId, benefits: POLAR.benefits }
   : { provider: 'lemonsqueezy' };
 const SUPPORT_URL = 'https://mathsystem.dev/latexflow/support/';
-const PRICE_LINE = '7-day pass $6.99 · Monthly $19.99';   // R254 (user, 11-18): monthly $12.99 → $19.99
 // Hard ceiling regardless of license = the bundle's too_large limit (r210_api.md v1: main file > 8 MB).
 const HARD_MAX_TEX_BYTES = 8 * 1024 * 1024;
 // R245: the bundle's archive guards (r244 LIMITS) — checked here first so a too-big drop never reaches the worker.
@@ -800,6 +826,8 @@ const MAX_FILES         = 5000;
 // R248 nit: .ltx / .def / .txt / .tikz are included by real papers (\input{fig.tikz}, a .def of macros) — the engine reads any text file
 const TEXT_EXTS    = { tex: '.tex', ltx: '.ltx', bib: '.bib', bbl: '.bbl', sty: '.sty', cls: '.cls', def: '.def', txt: '.txt', tikz: '.tikz' };
 const ARCHIVE_EXTS = { zip: 1, tar: 1, gz: 1, tgz: 1 };
+// R260: PNG / JPG figures are placed in the .docx — loose image files next to the .tex (or in a folder) go to the engine too
+const IMAGE_EXTS   = { png: '.png', jpg: '.jpg', jpeg: '.jpg' };
 // Web plan table — separate from the add-on LFX_PLANS (plan §5-3: do not touch the add-on rows).
 const WEB_PLANS = {                                         // ids = Tex2Docx.license.cfg.plans (addon, R214)
   web_pass7:   { label: '7-day pass', kind: 'pass' },
@@ -836,17 +864,46 @@ function track(name, nums) {
  * 상태
  * ========================================================== */
 // R245: files = every accepted File (loose sources and archives), mainFile = the user's pick from files.mains (null = engine's)
-const state = { files: [], mainFile: null, result: null, docxUrl: null, license: null, busy: false, gen: 0 };
+// R260d: otherFiles = paths of loose files skipped for their type (fig1.pdf …) — names only, so the engine can tell
+//   an extensionless \includegraphics{fig1} that a PDF was there (PDF row instead of "add the PNG / JPG")
+const state = { files: [], otherFiles: [], mainFile: null, result: null, docxUrl: null, license: null, busy: false, gen: 0 };
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const kb = (bytes) => Math.max(1, Math.round(bytes / 1024));
 function fmtSize(bytes) { return bytes < 1024 * 1024 ? kb(bytes) + ' KB' : (bytes / 1024 / 1024).toFixed(1) + ' MB'; }
 function setStatus(msg, isError) { const s = $('status'); s.textContent = msg || ''; s.className = isError ? 'error' : ''; }
+/* R260m (user 11-27): one screen. The drop box (upload-stage) and the gallery are always on screen; progress, failure
+   and result share #run-slot between them (hidden before the first conversion, and again on Start over). While a
+   conversion runs the drop box, the file list and Convert are off (a second run meanwhile would race the first). */
+let curStage = 'upload-stage';
+const isBusyScreen = () => curStage === 'progress-stage';
 function show(stage) {
-  ['upload-stage', 'progress-stage', 'fail-stage', 'result-stage'].forEach((id) => { $(id).hidden = id !== stage; });
-  window.scrollTo(0, 0);
+  curStage = stage;
+  ['progress-stage', 'fail-stage', 'result-stage'].forEach((id) => { $(id).hidden = id !== stage; });
+  $('run-slot').hidden = stage === 'upload-stage';
+  const busy = isBusyScreen(), zone = $('drop-zone');
+  zone.closest('.card').classList.toggle('is-busy', busy);
+  zone.setAttribute('aria-disabled', busy ? 'true' : 'false');
+  zone.tabIndex = busy ? -1 : 0;
+  $('btn-convert').disabled = busy || !hasInput();
+  if (stage === 'upload-stage') window.scrollTo(0, 0);
   keepScreen({ stage });
+}
+/* R260m: the drop box stays on screen under a result — a file added or removed makes that result (or failure)
+   stale: the slot empties until the next Convert; the files themselves stay as they are */
+function dropStaleResult() {
+  if (curStage !== 'result-stage' && curStage !== 'fail-stage') return;
+  state.result = null; state.totalPages = null; state.licenseNote = null;
+  if (state.docxUrl) { URL.revokeObjectURL(state.docxUrl); state.docxUrl = null; }
+  show('upload-stage');
+}
+/* after Convert: the slot's top into view, smoothly, once per run (later updates do not move the page) */
+function revealSlot() {
+  const top = $('run-slot').getBoundingClientRect().top;
+  if (top >= 0 && top <= window.innerHeight * 0.6) return;          // already in view
+  const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: Math.max(0, window.scrollY + top - 16), behavior: smooth ? 'smooth' : 'auto' });
 }
 
 /* ============================================================
@@ -933,9 +990,13 @@ function addFiles(list) {
   Array.from(list || []).forEach((f) => {
     const e = ext(f.name);
     // a whole project folder selected at once brings .bst, images, .log … — one quiet line, not an error per file
-    if (!TEXT_EXTS[e] && !ARCHIVE_EXTS[e]) { skipped.push(f.name); return; }
-    // R229 (low 10): the same ceiling for every text file; archives get the bundle's archive ceiling
-    const max = ARCHIVE_EXTS[e] ? MAX_ARCHIVE_BYTES : HARD_MAX_TEX_BYTES;
+    if (!TEXT_EXTS[e] && !ARCHIVE_EXTS[e] && !IMAGE_EXTS[e]) {
+      skipped.push(f.name);
+      if (state.otherFiles.indexOf(pathOf(f)) < 0) state.otherFiles.push(pathOf(f));
+      return;
+    }
+    // R229 (low 10): the same ceiling for every text file; archives and images (R260) get the archive ceiling
+    const max = (ARCHIVE_EXTS[e] || IMAGE_EXTS[e]) ? MAX_ARCHIVE_BYTES : HARD_MAX_TEX_BYTES;
     if (f.size > max) { notes.push(f.name + ' is ' + fmtSize(f.size) + ' — the limit is ' + fmtSize(max) + '.'); return; }
     const i = state.files.findIndex((g) => pathOf(g) === pathOf(f));
     if (i >= 0) state.files[i] = f; else state.files.push(f);     // the same file again replaces the old one
@@ -944,6 +1005,7 @@ function addFiles(list) {
   if (state.files.length > MAX_FILES || total > MAX_TOTAL_BYTES) {
     notes.push('That is more than the browser converter takes at once (' + MAX_FILES.toLocaleString('en-US') + ' files, ' + fmtSize(MAX_TOTAL_BYTES) + ').');
     state.files = [];
+    state.otherFiles = [];
   }
   state.mainFile = null;                              // a new set of files: the engine picks the main file again
   renderFiles();
@@ -954,12 +1016,13 @@ function addFiles(list) {
     notes.push((state.files.length ? 'Not read: ' : 'Not a LaTeX source file or source archive: ') + names + '.');
   }
   setStatus(notes.join(' '), isError);
+  dropStaleResult();
   if (hasInput()) startWorker().catch(() => {});      // warm the bundle while the user looks at the options
 }
 
 function chipKind(f) {
   if (isArchive(f)) return 'Archive';
-  return TEXT_EXTS[ext(f.name)];
+  return TEXT_EXTS[ext(f.name)] || IMAGE_EXTS[ext(f.name)];
 }
 
 function renderFiles() {
@@ -974,7 +1037,7 @@ function renderFiles() {
     x.type = 'button';
     x.setAttribute('aria-label', 'Remove ' + pathOf(f));
     x.innerHTML = '<i class="ti ti-x" aria-hidden="true"></i>';
-    x.addEventListener('click', () => { state.files = state.files.filter((g) => g !== f); state.mainFile = null; renderFiles(); keepFiles(); setStatus(''); });
+    x.addEventListener('click', () => { state.files = state.files.filter((g) => g !== f); state.mainFile = null; renderFiles(); keepFiles(); setStatus(''); dropStaleResult(); });
     chip.append(x);
     row.append(chip);
   });
@@ -1003,11 +1066,12 @@ function inputLabel() {
 }
 
 const dz = $('drop-zone');
-dz.addEventListener('click', () => $('file-input').click());
-dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file-input').click(); } });
-dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('over'); });
+dz.addEventListener('click', () => { if (!isBusyScreen()) $('file-input').click(); });
+dz.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!isBusyScreen()) $('file-input').click(); } });
+dz.addEventListener('dragover', (e) => { e.preventDefault(); if (!isBusyScreen()) dz.classList.add('over'); });
 dz.addEventListener('dragleave', () => dz.classList.remove('over'));
-dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('over'); addFiles(e.dataTransfer.files); });
+// R260m: during a conversion a drop is taken (so the browser does not open the file) and ignored
+dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('over'); if (!isBusyScreen()) addFiles(e.dataTransfer.files); });
 $('file-input').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 $('bib-input').addEventListener('change', (e) => { addFiles(e.target.files); e.target.value = ''; });
 
@@ -1048,6 +1112,7 @@ async function runConvert(preview, onProgress) {
     bibStyle: $('opt-style').value,
     mainFile: state.mainFile,
     preview: preview ? { pages: FREE_PREVIEW_PAGES } : null,
+    otherFiles: state.otherFiles.length ? state.otherFiles.slice() : null,   // R260d: names only, no bytes
   };
   const texBytes = bufs.reduce((n, b) => n + b.byteLength, 0);    // everything dropped (GA4: size only)
   const m = await callWorker({ type: 'convert', files, options }, files.map((f) => f.buf), onProgress);
@@ -1082,6 +1147,7 @@ async function convert() {
   $('eq-count').textContent = '';
   $('eq-bar').hidden = true;
   show('progress-stage');
+  if (!state.restoring) revealSlot();                 // R260m: once per run; result / failure replace it in place
   setStage('read');
   state.totalPages = null;
   let m;
@@ -1182,6 +1248,19 @@ const GROUPS = [
 
 function renderResult() {
   const r = state.result;
+  renderSummary();
+  // R254 (user): no HTML preview — it did not match Word; the free .docx and the report are the result
+  loadShot(document.querySelector('.shot:not([hidden])'));   // R255
+  setDocxUrl(r);
+  renderDownload();
+  show('result-stage');
+  startShots();                                              // R260 autoplay
+}
+
+/* Counts line + report. R260: a full result and its free preview differ (figures in the first pages only),
+   so an unlock / deactivate redraws this too, not only the download area. */
+function renderSummary() {
+  const r = state.result;
   const report = r.report || {};
   const groups = withMissing(report, r.files);
 
@@ -1192,6 +1271,7 @@ function renderResult() {
   if (s.equations != null) bits.push(s.equations + ' equation' + (s.equations === 1 ? '' : 's'));
   if (s.refs) bits.push(s.refs + ' cross-reference' + (s.refs === 1 ? '' : 's'));
   if (s.citations) bits.push(s.citations + ' citation' + (s.citations === 1 ? '' : 's'));
+  if (s.figuresInserted) bits.push(s.figuresInserted + ' figure' + (s.figuresInserted === 1 ? '' : 's'));   // R260: images written
   const tp = roundPages(state.totalPages);
   if (tp) bits.push('full document ≈ ' + tp + ' page' + (tp === 1 ? '' : 's'));
   $('result-counts').textContent = bits.join(' · ');
@@ -1224,12 +1304,6 @@ function renderResult() {
     });
     rep.append(box);
   });
-
-  // R254 (user): no HTML preview — it did not match Word; the free .docx and the report are the result
-  loadShot(document.querySelector('.shot:not([hidden])'));   // R255
-  setDocxUrl(r);
-  renderDownload();
-  show('result-stage');
 }
 
 /* R245: files.missing (includes not in the set) in the Needs you group. The engine already writes an
@@ -1324,11 +1398,12 @@ function renderDownload() {
   const h = el('h3');
   h.innerHTML = '<i class="ti ti-lock-open" aria-hidden="true"></i>';
   const cut = isCut(r);                               // R254: an uncut (short) file gets the same card, worded for longer papers
-  h.append(document.createTextNode(cut ? 'Unlock the full document' + (tp ? ' (≈ ' + tp + ' pages)' : '') : 'Unlock the full .docx for longer papers'));
+  h.append(document.createTextNode(cut ? 'Unlock the full document' : 'Unlock the full .docx for longer papers'));   // R283 (user 11-30): no page count
   lock.append(h);
-  lock.append(el('p', null, (cut ? 'The report above covers the whole file. A converter pass unlocks the full .docx ('
-    : 'A converter pass unlocks the full .docx of papers longer than ' + FREE_PREVIEW_PAGES + ' pages (') + PRICE_LINE +
-    '). Each key works in up to 2 browsers. Google Docs™ add-on keys do not unlock the converter.'));
+  // R283 (user 11-30): no price parenthesis - the buy buttons carry the prices
+  lock.append(el('p', null, (cut ? 'The report above covers the whole file. A converter pass unlocks the full .docx.'
+    : 'A converter pass unlocks the full .docx of papers longer than ' + FREE_PREVIEW_PAGES + ' pages.') +
+    ' Each key works in up to 2 browsers. Google Docs™ add-on keys do not unlock the converter.'));
   const keyRow = el('div', 'key-row');
   const input = el('input');
   input.type = 'text'; input.id = 'key-input'; input.placeholder = 'Enter license key';
@@ -1554,6 +1629,7 @@ async function upgradeToFull(btn, msg) {
     state.result = m;
     if (!state.totalPages) state.totalPages = totalPages(m);
     setDocxUrl(m);
+    renderSummary();
     renderDownload();
     keepResult(m);
   } catch (e) {
@@ -1574,6 +1650,7 @@ async function downgradeToPreview() {
     if (gen !== state.gen) return;
     state.result = m;
     setDocxUrl(m);
+    renderSummary();
     renderDownload();
     keepResult(m);
   } catch (e) { if (gen === state.gen) renderDownload(); }
@@ -1600,6 +1677,7 @@ function download() {
 $('btn-reset').addEventListener('click', () => {
   state.gen++;                                        // results of upgrades / downgrades still running are dropped
   state.files = [];
+  state.otherFiles = [];
   state.mainFile = null;
   state.result = null;
   state.totalPages = null;
@@ -1664,7 +1742,8 @@ function keepWrite(fn) { keepQueue = keepQueue.then(() => keepTab ? keepOp('read
 function keepFiles() {
   const list = state.files.map((f) => ({ path: pathOf(f), file: f }));
   keepScreen({ stage: 'upload-stage', mainFile: null, totalPages: null, paywallSeen: false });
-  keepWrite((st) => { st.delete(keepTab + ':result'); return st.put({ at: Date.now(), list }, keepTab + ':files'); });
+  const other = state.otherFiles.slice();
+  keepWrite((st) => { st.delete(keepTab + ':result'); return st.put({ at: Date.now(), list, other }, keepTab + ':files'); });
 }
 function keepResult(m) {
   keepScreen({ mainFile: state.mainFile, totalPages: state.totalPages });
@@ -1722,6 +1801,7 @@ async function restoreScreen() {
   const r = await keepOp('readonly', (st) => st.get(keepTab + ':result'));
   keepRestoring = true;
   state.files = f.list.map(({ path, file }) => { try { file.keepPath = path; } catch (e) {} return file; });
+  state.otherFiles = Array.isArray(f.other) ? f.other.slice() : [];
   if (scr.paper) $('opt-paper').value = scr.paper;
   if (scr.live != null) $('opt-live').checked = scr.live;
   if (scr.style) $('opt-style').value = scr.style;
@@ -1960,12 +2040,13 @@ function renderLicenseLine() {
 }
 function alertLine(text, isError) {
   const line = $('license-line');
-  if (!$('upload-stage').hidden) {
+  // R260m: the drop box is always on screen now — with a result showing, the message goes by the result (as before)
+  if (curStage === 'result-stage') {                   // R229: errors on the result screen were invisible
+    $('dl-area').append(el('div', 'key-msg' + (isError ? ' error' : ''), text));
+  } else {
     line.textContent = '';
     line.append(el('span', 'key-msg' + (isError ? ' error' : ''), text));
     line.hidden = false;
-  } else if (!$('result-stage').hidden) {              // R229: errors on the result screen were invisible
-    $('dl-area').append(el('div', 'key-msg' + (isError ? ' error' : ''), text));
   }
 }
 
@@ -2046,15 +2127,62 @@ function loadLicense() {
   const gen = entryGen;
   validateStored(e).then((j) => { if (gen !== entryGen) return; applyValidate(e, j, gen); onLicenseChanged(); });
 }
-/* R255 — comparison shots: tabs + the large shot in a <dialog>. No image is fetched before a result is on screen
+/* R255 — comparison shots: tabs + the large shot in a <dialog>. No image is fetched before the gallery is in view (R260m)
    (renderResult loads the open tab's); another tab's image is fetched on its first open. */
 function loadShot(panel) {
   if (!panel) return;
   panel.querySelectorAll('[data-src]').forEach((n) => { n.src = n.dataset.src; n.removeAttribute('data-src'); });
 }
+/* R260m: the gallery is on the first screen now — its open shot loads, and the autoplay starts, when it first comes
+   into view (no result needed); renderResult still restarts it for each result, as before */
+(function () {
+  const box = document.querySelector('.shots');
+  const go = () => { loadShot(document.querySelector('.shot:not([hidden])')); startShots(); };
+  if (!('IntersectionObserver' in window)) { setTimeout(go, 0); return; }   // after startShots below is set
+  const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); go(); } }, { rootMargin: '200px 0px' });
+  io.observe(box);
+})();
+/* R260 (user): the shots advance by themselves every 4 s with a crossfade. A tab click/key or the lightbox stops it
+   for this result; pointer over / focus inside / hidden page pauses it. Only the next shot is fetched, 1.5 s before
+   its turn, and the gallery waits for it. Reduced motion = tabs only, as before. */
+let startShots = function () {};
 (function () {
   const tabs = Array.from(document.querySelectorAll('.shot-tab'));
   const load = loadShot;
+  const box = document.querySelector('.shots');
+  const AUTO_MS = 4000, PRELOAD_MS = 1500;
+  const ap = { on: false, hover: false, focus: false, timer: 0, pre: 0 };
+  const panelOf = (i) => $(tabs[i].getAttribute('aria-controls'));
+  const current = () => Math.max(0, tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true'));
+  const paused = () => ap.hover || ap.focus || document.hidden || !box.offsetParent;
+  function arm() {
+    clearTimeout(ap.timer); clearTimeout(ap.pre);
+    if (!ap.on || paused()) return;
+    const next = (current() + 1) % tabs.length;
+    ap.pre = setTimeout(() => load(panelOf(next)), AUTO_MS - PRELOAD_MS);
+    ap.timer = setTimeout(() => advance(next), AUTO_MS);
+  }
+  function advance(next) {
+    if (!ap.on || paused()) return;
+    const panel = panelOf(next), img = panel.querySelector('img');
+    load(panel);
+    if (img.complete && img.naturalWidth) { select(next); arm(); return; }
+    if (img.complete) { stop(); return; }                      // failed to load: stay where we are
+    img.addEventListener('load', () => advance(next), { once: true });
+  }
+  function stop() { ap.on = false; clearTimeout(ap.timer); clearTimeout(ap.pre); }
+  startShots = function () {
+    stop();
+    if (tabs.length < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    box.classList.add('auto');
+    ap.on = true;
+    arm();
+  };
+  box.addEventListener('pointerenter', () => { ap.hover = true; arm(); });
+  box.addEventListener('pointerleave', () => { ap.hover = false; arm(); });
+  box.addEventListener('focusin', () => { ap.focus = true; arm(); });
+  box.addEventListener('focusout', (e) => { if (!box.contains(e.relatedTarget)) { ap.focus = false; arm(); } });
+  document.addEventListener('visibilitychange', arm);
   function select(i, focus) {
     tabs.forEach((t, j) => {
       const on = j === i;
@@ -2067,16 +2195,17 @@ function loadShot(panel) {
     if (focus) tabs[i].focus();
   }
   tabs.forEach((t, i) => {
-    t.addEventListener('click', () => select(i));
+    t.addEventListener('click', () => { stop(); select(i); });
     t.addEventListener('keydown', (e) => {
       const k = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
-      if (k) { e.preventDefault(); select((i + k + tabs.length) % tabs.length, true); }
+      if (k) { e.preventDefault(); stop(); select((i + k + tabs.length) % tabs.length, true); }
     });
   });
   const dlg = $('shot-dialog'), big = $('shot-large');
   if (!dlg || typeof dlg.showModal !== 'function') return;     // no <dialog>: the link opens the large shot in a new tab
   document.querySelectorAll('.shot-open').forEach((a) => a.addEventListener('click', (e) => {
     e.preventDefault();
+    stop();
     const img = a.querySelector('img');
     big.alt = img.alt;
     big.src = a.getAttribute('href');
