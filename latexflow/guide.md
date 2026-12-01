@@ -35,8 +35,8 @@ running in. The add-on does not ask for access to your Drive or other files.
 In a document, choose **Extensions → LatexFlow → Open Equation Panel**.
 
 A panel titled **LaTeX → Equation** opens on the right. It has three tabs, **Equation**,
-**Scan** and **Export / Import**, and opens on Equation. Export / Import needs a license key;
-how it works is on the [Export & Import](/latexflow/export/) page.
+**Scan** and **Export / Import**, and opens on Equation. Export / Import runs as a free preview without a key (the first 30%); a license key converts the whole document or file.
+How it works is on the [Export & Import](/latexflow/export/) page.
 
 The first time, a **Data Collection Consent** box covers the panel. It explains what is
 collected if you agree (the LaTeX source and the rendered image, with a pseudonymous ID).

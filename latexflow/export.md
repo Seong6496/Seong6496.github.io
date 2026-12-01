@@ -5,7 +5,7 @@ permalink: /latexflow/export/
 description: How Export (Google Docs™ → .tex) and Import (.tex → Google Docs™) work in the LaTeXFlow Add-on — what they convert, how to activate a licence key, cancelling and refunds.
 ---
 
-*The two paid features of the LaTeXFlow Google Docs™ Add-on: **Export** (Google Docs™ → LaTeX) and **Import** (LaTeX → Google Docs™). Everything else in LaTeXFlow — scanning, converting, inserting and reverting equations — stays free.*
+*The two paid features of the LaTeXFlow Google Docs™ Add-on: **Export** (Google Docs™ → LaTeX) and **Import** (LaTeX → Google Docs™). Both run as a free preview without a key. Everything else in LaTeXFlow — scanning, converting, inserting and reverting equations — stays free.*
 
 Prices and purchase: [LaTeXFlow store](https://teolemma.lemonsqueezy.com/?utm_source=blog&utm_medium=guide&utm_campaign=export&utm_content=top)
 
@@ -51,6 +51,12 @@ Import goes the other way: it reads a LaTeX (`.tex`) file and writes it into the
 
 ---
 
+## Free preview
+
+Without a license key, Export and Import still run. You get the full report — every equation, table and warning — and the first 30% of the result: the start of the .tex file, or the first part of the file written into your document. Each document gets 2 free previews, on up to 3 documents a week, for Export and Import each. Selection export needs a license. When you activate a key, Export converts the whole document again, and Import offers **Import the rest**.
+
+---
+
 ## Passes and subscriptions
 
 Export and Import are opened by a 7-day pass, a monthly subscription or a yearly subscription. Each one opens both features for any number of documents; they differ only in how long.
@@ -60,8 +66,8 @@ Prices and purchase: [LaTeXFlow store](https://teolemma.lemonsqueezy.com/?utm_so
 - **Every product covers every paid feature of LaTeXFlow:** Export and Import, any number of documents, on one Google account at a time.
 - **The 7-day pass** ends 7 days after purchase. It is a one-time payment and does not renew.
 - **A subscription renews automatically** each month or each year until you cancel it. You can cancel at any time from the [Lemon Squeezy customer portal](https://teolemma.lemonsqueezy.com/billing), where you sign in with the email address you used at checkout. After you cancel, Export and Import stay open until the end of the period you have already paid for.
-- **When a pass or subscription ends, Export and Import lock immediately;** there is no grace period.
-- **Only the paid features lock.** The `.tex` files you already exported and the documents you already imported are yours, and every free feature of LaTeXFlow keeps working.
+- **When a pass or subscription ends, Export and Import go back to the free preview immediately;** there is no grace period.
+- **Only the full conversion stops.** The `.tex` files you already exported and the documents you already imported are yours, and every free feature of LaTeXFlow keeps working.
 
 ---
 
@@ -69,7 +75,7 @@ Prices and purchase: [LaTeXFlow store](https://teolemma.lemonsqueezy.com/?utm_so
 
 1. **Payment.** Payments are processed by [Lemon Squeezy](https://www.lemonsqueezy.com/) as merchant of record. You pay Lemon Squeezy, in US dollars; the checkout may show an estimate in your local currency, and VAT or sales tax may be added depending on your country. Your card statement will show `LEMSQZY*` rather than our name.
 2. **Licence key.** Your licence key is in the Lemon Squeezy receipt email, which arrives right after payment. There is no separate email to wait for.
-3. **Activation.** In Google Docs™, open the LaTeXFlow sidebar, paste the key into the **License** field, and click **Activate**. One key opens both Export and Import, in every document you open with that Google account. A key is used on one Google account at a time.
+3. **Activation.** In Google Docs™, open the LaTeXFlow sidebar, go to the **Export / Import** tab, paste the key into the **License** field at the bottom, and click **Activate**. One key opens both Export and Import, in every document you open with that Google account. A key is used on one Google account at a time.
 
 If anything goes wrong — no key in the receipt email, a key that will not activate — see the [Support page](/latexflow/support/#export-licence-and-purchases-add-on).
 
