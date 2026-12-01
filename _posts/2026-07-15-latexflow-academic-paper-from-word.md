@@ -130,6 +130,8 @@ Review 단계는 58개를 무작정 믿고 넘기라는 게 아니라 *한눈에
 
 즉 *Word 로 쓰던 원고를 시각적으로 마무리* 하는 데는 이 방법이 강하지만, *진짜 수식 번호·상호참조가 필요한 조판 파이프라인* 을 대체하지는 않습니다. Word 와 LaTeX 중 어느 쪽으로 시작할지 아직 고민이라면 [LaTeX vs Word/Docs 비교](/blog/posts/latex-vs-word-docs/) 를, LaTeX 를 아예 처음 잡아 본다면 [Overleaf 10분 시작](/blog/posts/latex-overleaf-10min/) 을 먼저 읽어 보시길 권합니다.
 
+논문은 이미 LaTeX 로 써 두었고 저널이나 지도교수가 Word 파일을 요구한다면, [LaTeX 프로젝트를 통째로 Word 로 옮기는 변환기](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latexflow-academic-paper-from-word)(영어 페이지)를 쓰시면 됩니다.
+
 ## 7. 한계와 주의점
 
 실제로 써 보며 걸린 지점들을 fact 그대로 정리합니다.

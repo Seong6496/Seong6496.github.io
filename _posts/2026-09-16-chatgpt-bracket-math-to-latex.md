@@ -210,3 +210,4 @@ It has to be a `.docx`. Word is the usual source, but a Google Docs document dow
 - Not sure which delimiter to use where → [the four delimiters, and which is safe where](/blog/en/posts/latex-math-delimiters-which-to-use/)
 - Nothing detected at all → [detected 0 equations](/blog/en/posts/no-latex-delimiters-recover-document/)
 - Working in Google Docs rather than a `.docx` → [how to convert LaTeX to equations in Google Docs](/blog/en/posts/convert-latex-in-google-docs/)
+- Starting from a .tex file and need Word with editable equations → [the .tex to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=chatgpt-bracket-math-to-latex)
