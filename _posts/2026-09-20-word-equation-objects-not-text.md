@@ -195,6 +195,8 @@ AIMATH_FORMULA::v1::\frac{1}{2}bh
 
 That tag is what makes this the opposite of an equation object. An object has no original LaTeX to recover — it was stored as an equation tree, so there is no source text to go back to. An exported image carries its source with it. That is the format the [LaTeX to Word equation converter](/blog/en/posts/latex-to-word-equation-converter/) writes: one image per formula, with its LaTeX in the alt text. Going the other way, from a `.tex` file to a Word document whose equations stay editable, is what [our upcoming LaTeX to Word document converter](/blog/en/posts/latex-to-word-document-coming/) is for.
 
+That converter is open now: [turn a .tex file into a Word document](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=word-equation-objects-not-text) whose equations are Word equations you can edit, the kind of object this article is about.
+
 ## 10. FAQ
 
 **Can I just turn the equation objects into images?**

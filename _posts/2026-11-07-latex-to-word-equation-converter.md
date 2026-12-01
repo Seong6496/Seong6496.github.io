@@ -29,6 +29,8 @@ If your equations were built with Word's own equation editor, they are already W
 
 If you are starting from a `.tex` paper and need a Word document with editable equations, numbered equations and working cross-references, that is a different job: [a LaTeX to Word document converter](/blog/en/posts/latex-to-word-document-coming/) is in progress.
 
+It is open now: the [.tex to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-to-word-equation-converter) takes a single .tex file or the whole project and gives back a Word file with editable equations, and equation numbers and cross-references that still update.
+
 ## 2. What it detects
 
 A formula is found when it sits inside one of these delimiters:

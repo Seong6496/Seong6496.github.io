@@ -127,6 +127,8 @@ LaTeX 가 잘하는 것은 정확히 위 목록에 안 들어가는 것들 — *
 
 이 단계가 익숙해지면 자연스럽게 다음 질문이 따라옵니다 — "이 정도 자동화가 본문 전체에도 적용되면 어떨까?" 그 답이 LaTeX 입니다. <a href="/blog/posts/latex-overleaf-10min/" data-proofer-ignore>#12 Overleaf 10분 만에 시작하기</a> 에서 LaTeX 의 입장권을 한 번 떼어 보겠습니다 — 설치도 회원가입도 5분 안에 끝납니다.
 
+반대 방향도 있습니다. 이미 LaTeX 로 쓴 원고를 Word 로 내야 한다면, [.tex 파일을 Word 문서로 바꿔 주는 변환기](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-vs-word-docs)(영어 페이지)가 수식은 편집할 수 있는 Word 수식으로, 수식 번호와 상호참조는 업데이트되는 필드로 옮겨 줍니다.
+
 ## 정리
 
 이 글에서 정리하려던 것은 한 줄로 요약됩니다.

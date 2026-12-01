@@ -64,6 +64,8 @@ In our [round-trip test](/blog/en/posts/google-docs-latex-round-trip/), text, st
 
 A practical rule: keep **one working copy**. Draft and collect comments in Docs; once you move to LaTeX for submission, make further changes in the `.tex`, not in both.
 
+Already written in LaTeX, and the department asks for Word? The [.tex to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-vs-word-thesis) reads the whole thesis project and keeps the chapter openings, the line spacing and the equation numbers.
+
 ## 5. FAQ
 
 **Is LaTeX better than Word for a thesis?**
