@@ -24,7 +24,7 @@ a GitHub account.
 
 Please include:
 
-- Which product (Add-on or Web app)
+- Which product (Add-on, Web app or .tex to Word converter)
 - What you were trying to do
 - What happened instead
 - The LaTeX formula that caused the problem (if applicable)
