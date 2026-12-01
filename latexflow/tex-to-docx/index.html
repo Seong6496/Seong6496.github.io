@@ -5,7 +5,7 @@
 <!-- R248 (S5): what this page may load and where it may send. connect-src = LS licence API + GA4 only, so even a bug
      cannot post a file anywhere else. R249: lemon.js host + frame-src for the LS checkout overlay. script-src hashes = the two inline scripts: dev/page-check.js --write after
      editing them (sync-landing runs --check and refuses a stale hash). The worker is a blob: and inherits this policy. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-ZDtgo4/M6toNi44Y/5KbGerTioBdXDL7t/L3bhR1kQk='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-1geKQ5EOAYuEL8t11tl3oYKyL1H9GwGF9aRuZ0rJpbk='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LaTeXFlow · LaTeX to Word: Convert a .tex File to an Editable .docx</title>
 <meta name="description" content="Convert a LaTeX (.tex) file to a Word .docx in your browser. Equations become editable Word equations, numbers and cross-references carry over, and a report lists everything that changed." />
@@ -816,6 +816,7 @@ const PAY_WORKER = PAY_PROVIDER === 'polar'
   ? { provider: 'polar', api: POLAR.api, orgId: POLAR.orgId, benefits: POLAR.benefits }
   : { provider: 'lemonsqueezy' };
 const SUPPORT_URL = 'https://mathsystem.dev/latexflow/support/';
+const SUPPORT_EMAIL = 'support@mathsystem.dev';
 // Hard ceiling regardless of license = the bundle's too_large limit (r210_api.md v1: main file > 8 MB).
 const HARD_MAX_TEX_BYTES = 8 * 1024 * 1024;
 // R245: the bundle's archive guards (r244 LIMITS) — checked here first so a too-big drop never reaches the worker.
@@ -1222,7 +1223,7 @@ function fail(err) {
   } else {
     title = 'Something went wrong.';
     // r210's suggested privacy sentence for this screen trips lint-copy's R36 absolute-claim pattern — left out on purpose
-    body = ['If it happens again, please tell us on the Support page — the message below helps.'];
+    // R289b: the old "tell us on the Support page" line is gone — the support line below is on every failure
   }
   card.append(el('h2', null, title));
   body.forEach((p) => card.append(el('p', null, p)));
@@ -1230,6 +1231,11 @@ function fail(err) {
   if (code === 'internal' || code === 'load' || code === 'worker') {
     if (err && err.message) { const p = el('p'); p.append(el('code', null, err.message)); card.append(p); }
   }
+  // R289 (user 12-01): a visitor whose file fails can reach us from this screen
+  const help = el('p', null, "Can't get it to convert? Email the file to ");
+  const mail = el('a', null, SUPPORT_EMAIL); mail.href = 'mailto:' + SUPPORT_EMAIL;
+  help.append(mail, document.createTextNode(' and we will look at it.'));
+  card.append(help);
   $('btn-fail-retry').hidden = !(code === 'worker' || code === 'load') || !hasInput();
   show('fail-stage');
 }
@@ -1859,8 +1865,18 @@ function showKeyMsg(msg, j) {
     msg.textContent = (WEB_PLANS[j.plan] || {}).kind === 'sub' ? 'Your monthly subscription ' + (when ? 'ended' + when : 'has ended') + '.'
                                            : 'Your ' + ((WEB_PLANS[j.plan] || {}).label || 'pass') + ' ended' + when + '.';
   } else {
-    msg.textContent = REASON_TEXT[j.reason] || 'This key could not be used.';
+    msg.append(supportText(REASON_TEXT[j.reason] || 'This key could not be used.'));
   }
+}
+
+// R289b: "Contact Support" in a key message is a link to the Support page (new tab), like 'contact support' above
+function supportText(text) {
+  const f = document.createDocumentFragment();
+  text.split('Contact Support').forEach((part, i) => {
+    if (i) { const a = el('a', null, 'Contact Support'); a.href = SUPPORT_URL; a.target = '_blank'; a.rel = 'noopener'; f.append(a); }
+    f.append(part);
+  });
+  return f;
 }
 
 /* localStorage — every access may throw (private window, blocked storage).
@@ -2041,11 +2057,13 @@ function renderLicenseLine() {
 function alertLine(text, isError) {
   const line = $('license-line');
   // R260m: the drop box is always on screen now — with a result showing, the message goes by the result (as before)
+  const n = el(curStage === 'result-stage' ? 'div' : 'span', 'key-msg' + (isError ? ' error' : ''));
+  n.append(supportText(text));                         // R289b
   if (curStage === 'result-stage') {                   // R229: errors on the result screen were invisible
-    $('dl-area').append(el('div', 'key-msg' + (isError ? ' error' : ''), text));
+    $('dl-area').append(n);
   } else {
     line.textContent = '';
-    line.append(el('span', 'key-msg' + (isError ? ' error' : ''), text));
+    line.append(n);
     line.hidden = false;
   }
 }
