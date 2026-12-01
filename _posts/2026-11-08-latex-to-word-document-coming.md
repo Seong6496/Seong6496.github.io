@@ -8,7 +8,7 @@ categories: [LaTeXFlow, Guide]
 tags: [latex, word, docx, tex-to-docx, equations, cross-references, citations, web-app]
 math: false
 pin: false
-description: "Converting a LaTeX paper to Word loses equation numbers and cross-references. We are building a .tex to .docx converter that keeps them. Get notified."
+description: "Converting a LaTeX paper to Word loses equation numbers and cross-references. We are building a .tex to .docx converter that keeps them. Try it free."
 ---
 
 Converting a LaTeX paper to Word with the usual free routes keeps the text and most equations, but equation numbers, cross-references, theorem numbers and citations often come out broken or missing. We are building a `.tex` to `.docx` converter that keeps them working.
@@ -17,7 +17,7 @@ Your paper is written in LaTeX. Your co-author, your supervisor or the journal w
 
 **We are building a converter for exactly this.** Upload your `.tex`, and get back a Word document your co-author can edit, with the equations, numbers and references still working.
 
-**[Get notified when it's ready →](https://mathsystem.dev/latexflow/web/?utm_source=blog&utm_medium=post&utm_campaign=tex2docx_waitlist#tex2docx-notify)**
+**[Convert your .tex to Word →](https://mathsystem.dev/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-to-word-document-coming)**
 
 ## 1. What breaks today when LaTeX becomes Word
 
@@ -93,8 +93,8 @@ Word has no equation numbers of its own, so a converter has to rebuild them: cou
 **Can Overleaf export to Word?**
 Yes. Overleaf's download menu has an export to Word. It keeps the structure of your paper — headings, paragraphs, lists — and is worth trying first for a simple document. If your paper depends on numbered equations, cross-references, theorem numbers and citations, check those in the result, because that is where hand-fixing usually starts.
 
-## 6. Get notified
+## 6. Try it
 
-The converter is in development now. Leave your email and we will keep you posted as it comes together, and write when it is ready to try. You can also tell us what you would convert, which helps us decide what to build first.
+The converter is live. Drop your `.tex` or your Overleaf project `.zip`, and the first three pages and the full report are free.
 
-**[Get notified when it's ready →](https://mathsystem.dev/latexflow/web/?utm_source=blog&utm_medium=post&utm_campaign=tex2docx_waitlist#tex2docx-notify)**
+**[Convert your .tex to Word →](https://mathsystem.dev/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-to-word-document-coming)**
