@@ -199,7 +199,7 @@ Google Docs 애드온에도 되돌리기가 있지만 (Scan 탭의 `↩ Revert t
 
 수식 개체와 결정적으로 다른 점이 여기입니다. 개체는 원본 LaTeX 이라는 게 애초에 없어서(수식 트리로 저장되니까) 되돌릴 원문 자체가 없지만, 이쪽은 원문을 들고 다닙니다.
 
-거꾸로 `.tex` 원고에서 출발해 Word 에서 바로 고칠 수 있는 수식을 원한다면, [.tex → Word 변환기](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=word-equation-objects-not-text)(영어 페이지)가 수식을 이 글에서 다룬 바로 그 Word 수식 개체로 써 넣습니다.
+`.tex` 원고에서 출발해 Word 에서 바로 고칠 수 있는 수식을 원한다면, [.tex → Word 변환기](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=word-equation-objects-not-text)(영어 페이지)가 수식을 이 글에서 다룬 바로 그 Word 수식 개체로 써 넣습니다.
 
 ## 10. 자주 묻는 질문
 
