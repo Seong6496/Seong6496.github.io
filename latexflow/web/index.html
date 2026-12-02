@@ -1477,6 +1477,15 @@
   <!-- 하우스 배너 · 사이드 자리 — ≥1200px 오른쪽 열, 좁으면 작업 영역 뒤(footer 위) -->
   <aside class="house-slot" id="house-side" data-slot="side" aria-label="More from MathSystem">
     <p class="house-eyebrow">From the same maker</p>
+    <!-- R296 (user 12-02, copy verbatim): the .tex → Word converter, same frame as the add-on card, above it -->
+    <div class="house-banner house-banner--feature">
+      <span class="house-label">.tex to Word</span>
+      <span class="house-title">LaTeX → Word</span>
+      <span class="house-body">Turn a .tex file or a whole project into a Word document — editable equations, and numbers and cross-references that still update.</span>
+      <div class="house-actions">
+        <a class="house-banner-link house-cta" data-banner-id="converter-side" href="https://mathsystem.dev/latexflow/tex-to-docx/?utm_source=blog&amp;utm_medium=tool&amp;utm_campaign=latexflow-web&amp;utm_content=converter-side" target="_blank" rel="noopener">Open the converter →</a>
+      </div>
+    </div>
     <!-- S1: C1 과 같은 틀 — 주 버튼 = 설치, 가이드는 작은 보조 링크 (사용자 10-27) -->
     <div class="house-banner house-banner--feature">
       <span class="house-label">Google Docs™ add-on</span>
@@ -1491,12 +1500,6 @@
       <span class="house-label">From the blog</span>
       <span class="house-title">ChatGPT LaTeX to Word: Fixing Equations After Copy and Paste</span>
       <span class="house-go">Read →</span>
-    </a>
-    <a class="house-banner-link house-banner" data-banner-id="mathfolis-side" href="https://mathfolis.mathsystem.dev/?utm_source=blog&amp;utm_medium=tool&amp;utm_campaign=latexflow-web&amp;utm_content=mathfolis-side" target="_blank" rel="noopener">
-      <span class="house-label">Also from MathSystem</span>
-      <span class="house-title">Mathfolis — never the same problem twice</span>
-      <span class="house-body">Always-new practice problems for AP Calculus, Digital SAT Math, AP Statistics and AP Precalculus.</span>
-      <span class="house-go">Open Mathfolis ↗</span>
     </a>
   </aside>
 
@@ -1860,13 +1863,10 @@ function scanAll(blocks) {
   const bracketEl = document.getElementById('bracket-mode');
   const bracketEnabled = bracketEl ? bracketEl.checked : true;
 
+  loadDocMacros(blocks);   // R294: before the cards are drawn — their previews expand the document's macros
   blocks.forEach(b => {
     blockText[keyOf(b.paraIndex, b.cellPath)] = b.text;
-    _scanTextForEquations(b.text, b.paraIndex, b.cellPath, equations, ambiguous);
-    _scanStdLatexEquations(b.text, b.paraIndex, b.cellPath, equations);  // R5 격리 — 이 한 줄 제거 = std \(\)/\[\] 비활성
-    if (bracketEnabled) {
-      _scanBracketEquations(b.text, b.paraIndex, b.cellPath, equations);
-    }
+    _scanTextAll(b.text, b.paraIndex, b.cellPath, equations, ambiguous, bracketEnabled);
   });
   // R44 Part B 격리 — 구분자 없는 수식 후보(감지기 아님, 편집 제안 전용).
   // 이 두 줄을 지우고 return 을 되돌리면 즉시 원래 동작으로 복귀.
@@ -1878,13 +1878,140 @@ function keyOf(paraIndex, cellPath) {
   return cellPath ? 'c:' + JSON.stringify(cellPath) : 'p:' + paraIndex;
 }
 
+/**
+ * R294 (= add-on Code.gs _scanTextAll): every scanner over one paragraph, then the add-on's rules, in document order.
+ * Scan, the Edit-text live preview, Save and the .docx transform (equationsInText) all go through here, so the
+ * cards and what the file gets replaced with stay the same.
+ *   - a4: a delimiter left inside the capture (`$\(x+1\)$`) is stripped — add-on _stripDelimiters; empty → no card.
+ *   - b (add-on R291 7c4f5648, rule as add-on R293d ea15c208 + 5bcdbaa3): bracket mode's `[ … ]` only skipped a `[`
+ *     inside a standard match, so a `$ … $` inside a bare `[ … ]` gave two cards over the same text. One goes: blank out
+ *     the standard matches inside the brackets and look at what is left. A LaTeX signature left (BRACKET_LATEX_SIG; a
+ *     text / reference / size command does not count) → the `[ … ]` is the equation and the `$` pairs are stray dollars
+ *     or part of it (`[ \mathrm{R$},920.000-\mathrm{R$},700.000 ]`, `[ T = $5 + $3 ]`, `[ … \text{if $x>0$} … ]`) → keep
+ *     `[ ]`. Nothing left → the brackets are prose around a real `$ … $` (`[where $\alpha$ is the rate]`,
+ *     `[\textbf{Convexity of $\CC_D$}]`) → keep the `$` card.
+ */
+function _scanTextAll(text, paraIndex, cellPath, equations, ambiguous, bracketMode) {
+  const found = [];
+  _scanTextForEquations(text, paraIndex, cellPath, found, ambiguous);
+  _scanStdLatexEquations(text, paraIndex, cellPath, found);  // R5 격리 — 이 한 줄 제거 = std \(\)/\[\] 비활성
+  if (bracketMode) {
+    const n = found.length;
+    _scanBracketEquations(text, paraIndex, cellPath, found);
+    for (let i = n; i < found.length; i++) found[i].delim = '[';
+  }
+  const local = found.filter((l) => {
+    // R294e (review S3): a `[` card too, as add-on _scanBracketEquations (Code.gs:1161)
+    l.latex = _stripDelimiters(l.latex);
+    return !!l.latex;
+  });
+  local.sort((a, b) => a.matchStart - b.matchStart);
+  const dropped = [];
+  for (let i = 0; i < local.length; i++) {
+    if (local[i].delim !== '[') continue;
+    const br = local[i];
+    const inside = local.filter((s) => s.delim !== '[' && s.matchStart < br.matchEnd && br.matchStart < s.matchEnd);
+    if (!inside.length) continue;
+    // the web's `[` card has no `raw`: a `\]` closer is read from the text itself
+    const from = br.matchStart + 1, to = br.matchEnd - (text.slice(br.matchEnd - 2, br.matchEnd) === '\\]' ? 2 : 1);
+    let rest = '';
+    for (let k = from; k < to; k++) {
+      // blanked with U+0001, not a space: `\$500` must stay `\` + blank (a signature), not become the prose `\ ` (R293e)
+      rest += inside.some((s) => k >= s.matchStart && k < s.matchEnd) ? '\u0001' : text.charAt(k);
+    }
+    if (BRACKET_LATEX_SIG.test(rest.replace(_BRACKET_PROSE_CMDS, ' '))) Array.prototype.push.apply(dropped, inside);
+    else dropped.push(br);
+  }
+  // R294 (add-on R251): a macro definition is not an equation — `$\newcommand{\NF}{…}$` (definition only) and a match
+  // inside a bare definition (`\newcommand{\RR}{$\mathbb{R}$}`, bracket mode's `[\mathbb{E}]`) give no card
+  const defs = text.indexOf('\\') >= 0 ? macroFindDefinitions(text) : [];
+  local.forEach((l) => {
+    if (dropped.indexOf(l) >= 0) return;
+    if (macroIsDefinitionOnly(l.latex)) return;
+    if (defs.some((d) => l.matchStart >= d.start && l.matchEnd <= d.end)) return;
+    l.id = equations.length + 1;
+    equations.push(l);
+  });
+}
+
+/**
+ * R294 (web side of add-on setDocMacros / Macros.gs _mcDocumentDefinitions_): the definitions written anywhere in the
+ * uploaded file's text — every paragraph and table cell the scan reads, as one text, so a definition over several
+ * paragraphs is read whole. userMacroTable / userBrokenDefs as in the add-on; a later definition of a name wins.
+ */
+function loadDocMacros(blocks) {
+  const w = _mcWalkDocument_(blocks.map((b) => b.text).join('\n'));
+  setDocMacros(w.defs.map((d) => d.src), w.broken);
+}
+/** add-on Sidebar.html setDocMacros, without its pre-render restart (the web has no pre-render). */
+function setDocMacros(found, broken) {
+  const defs = [];
+  (Array.isArray(found) ? found : []).forEach((src) => { macroFindDefinitions(src).forEach((d) => defs.push(d)); });
+  userMacroTable = defs.length ? macroTable(defs) : null;
+  const bad = {};
+  (Array.isArray(broken) ? broken : []).forEach((b) => {
+    if (!b || !/^[A-Za-z]+$/.test(String(b.name)) || typeof b.reason !== 'string') return;
+    const fix = typeof b.fix === 'string' ? b.fix : '\\newcommand{\\' + b.name + '}{...}';
+    if (!Object.prototype.hasOwnProperty.call(bad, '\\' + b.name)) bad['\\' + b.name] = { reason: b.reason, fix: fix };
+  });
+  userBrokenDefs = Object.keys(bad).length ? bad : null;
+}
+
+/** R294 (= add-on R293d): commands that carry prose, not math — not a signature when _scanTextAll weighs a `[ ]` against a `$` card. */
+// R293e: `\textstyle` is math (re-review R2); `\%` `\&` `\#` `\,` `\;` `\:` `\ ` `\!` are prose characters (R1) — not `\$`
+const _BRACKET_PROSE_CMDS = /\\(?:text(?!style)[a-z]*|emph|cite[a-z]*|ref|eqref|autoref|label|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|hfill|quad|qquad)(?![A-Za-z])|\\[%&#,;: !]/g;
+
+/** R294: add-on Code.gs DELIMITER_PAIRS / _stripDelimiters — a delimiter pair left around the capture, longest first. */
+const DELIMITER_PAIRS = [
+  ['$$', '$$'],
+  ['\\[', '\\]'],
+  ['\\(', '\\)'],
+  ['$', '$'],
+];
+function _stripDelimiters(s) {
+  let out = String(s).trim();
+  for (let guard = 0; guard < 4; guard++) {
+    let stripped = false;
+    for (let i = 0; i < DELIMITER_PAIRS.length; i++) {
+      const open  = DELIMITER_PAIRS[i][0];
+      const close = DELIMITER_PAIRS[i][1];
+      if (out.length > open.length + close.length &&
+          out.slice(0, open.length) === open &&
+          out.slice(out.length - close.length) === close) {
+        out = out.slice(open.length, out.length - close.length).trim();
+        stripped = true;
+        break;
+      }
+    }
+    if (!stripped) break;
+  }
+  return out;
+}
+
 function _scanTextForEquations(text, paraIndex, cellPath, equations, ambiguous) {
   const displayRanges = [];
   const displayRegex  = /\$\$([\s\S]+?)\$\$/g;
   let match;
 
+  // `$` outside display matches in text[0, seen) — a running count, so one long paragraph stays linear (R294e)
+  let seen = 0, before = 0, nextRange = 0;
+
   // Display equations ($$...$$) are always unambiguous
   while ((match = displayRegex.exec(text)) !== null) {
+    // R294 (the web side of add-on R293d review S1): a `$$` right after an inline `$…` is that inline's closing `$` +
+    // a `$` — `$a$$$b$$`, `$x$$$y$$ z`. An odd number of `$` before it (outside display matches) = an inline is still
+    // open there, so the display match starts one later (was: `$$b` card + an odd-`$` choice card, b lost).
+    // R294e (review S1): only at a `$$$` run, S1's own shape — a currency `$5` before `$$x$$` keeps the display card
+    if (text[match.index + 2] === '$') {
+      for (; seen < match.index; seen++) {
+        if (nextRange < displayRanges.length && seen === displayRanges[nextRange][0]) {
+          seen = displayRanges[nextRange++][1] - 1;
+          continue;
+        }
+        if (text[seen] === '$') before++;
+      }
+      if (before % 2 === 1) { displayRegex.lastIndex = match.index + 1; continue; }
+    }
     equations.push({
       id:         equations.length + 1,
       latex:      match[1].trim(),
@@ -2172,7 +2299,19 @@ function _findUndelimitedCandidates(blocks, equations, ambiguous) {
     if (touched.has(keyOf(b.paraIndex, b.cellPath))) return;
     const text = b.text;
     if (!text || text.trim().length === 0) return;
-    if (!BRACKET_LATEX_SIG.test(text)) return;
+    // R294e (review S4): a macro definition is not undelimited math — the line the undefined-command message asks for
+    // (`\newcommand{\RR}{\mathbb{R}}`, `\def\NF{…}`) gives no card. Its ranges are blanked, the rest is tested
+    let rest = text;
+    if (text.indexOf('\\') >= 0) {
+      const defs = macroFindDefinitions(text);
+      for (let k = defs.length - 1; k >= 0; k--) rest = rest.slice(0, defs[k].start) + ' ' + rest.slice(defs[k].end);
+      // R294f (re-review NIT 2): a definition that starts but does not read (`\newcommand{\NH}{\mathbb{H}`, closing
+      // brace missing) runs to the end of the paragraph as LaTeX reads it — cut there; its line shows on the \NH cards
+      for (let i = rest.indexOf('\\'); i >= 0; i = rest.indexOf('\\', i + 2)) {
+        if (_mcBrokenAt_(rest, i)) { rest = rest.slice(0, i); break; }
+      }
+    }
+    if (!BRACKET_LATEX_SIG.test(rest)) return;
     out.push({
       id:        'und-' + (out.length + 1),
       kind:      'undelimited',   // buildAmbigCard / saveAmbigEdit 의 분기 키
@@ -2500,13 +2639,42 @@ function locLabel(eq) {
 function previewInto(el, latex, isDisplay) {
   try {
     // R174 (add-on R161 73d89d3): the preview goes through the same render-safe step as the PNG
-    el.innerHTML = temml.renderToString(renderSafeLatex(latex), { displayMode: isDisplay, throwOnError: true });
+    // R294: renderLatexOf = the document's macros expanded, then renderSafeLatex (add-on cardPreviewHtml)
+    const src = renderLatexOf(latex);
+    const html = temml.renderToString(src, { displayMode: isDisplay, throwOnError: true });
+    // temml draws an undefined command in red instead of throwing; MathJax refuses it for the PNG — say so here
+    const undef = temmlUndefinedName(html, src);
+    if (undef) throw new Error('Undefined control sequence ' + undef);
+    el.innerHTML = html;
     el.classList.remove('err');
   } catch (e) {
-    const hint = cutOffHint(latex);
-    el.textContent = 'Render error: ' + e.message + (hint ? ' ' + hint : '');
+    el.textContent = renderFailedMessage(latex, e);
     el.classList.add('err');
   }
+}
+
+/**
+ * R294 (= add-on renderFailedMessage, the web's last step): our own macro line, a definition that causes the failure,
+ * the cut-off hint, the undefined-command line, else the renderer's message. The web has no Scan Document button —
+ * a definition added to the document comes in when the file is uploaded again.
+ */
+const WEB_MACRO_THEN = 'upload the file again';
+// R294e (user 12-02): a fix made on the card itself (\pu, a definition inside this formula) ends in Edit LaTeX instead
+const WEB_FIX_ON_CARD = ' Fix it with Edit LaTeX.';
+function renderFailedMessage(latex, err) {
+  const msg = err && err.message || err;
+  if (/^\\pu is not in LaTeX's mhchem package/.test(String(msg))) return String(msg) + WEB_FIX_ON_CARD;
+  // R294g (user 12-02): a definer in this formula written a way we do not read (macroUnsupportedLine) — fixed on the card
+  if (/^This way of defining /.test(String(msg))) return String(msg) + WEB_FIX_ON_CARD;
+  // R294f (re-review NIT 1): a broken definition in this formula — renderLatexOf throws it for the card's own LaTeX only
+  // (one in the document comes through undefinedCommandLine and keeps "then upload the file again")
+  if (/^The definition of \\[A-Za-z]+ is (incomplete|not valid LaTeX) \(/.test(String(msg))) return String(msg) + WEB_FIX_ON_CARD;
+  if (macroIsOwnLine(msg)) return String(msg).replace(/\.$/, ', then ' + WEB_MACRO_THEN + '.');
+  const blame = definitionBlameLine(latex, '', err);
+  if (blame) return / in this formula \(/.test(blame) ? blame + WEB_FIX_ON_CARD : blame.replace(/\.$/, ', then ' + WEB_MACRO_THEN + '.');
+  const cut = cutOffHint(latex);
+  if (cut) return 'Render error: ' + msg + ' ' + cut;
+  return undefinedCommandLine(msg, WEB_MACRO_THEN) || 'Render error: ' + msg;
 }
 
 function contextHtml(eq) {
@@ -2705,9 +2873,7 @@ function buildAmbigCard(amb, opts) {
   const runLiveScan = () => {
     const text = textarea.value;
     const eqs = [], amb2 = [];
-    _scanTextForEquations(text, amb.paraIndex, amb.cellPath, eqs, amb2);
-    _scanStdLatexEquations(text, amb.paraIndex, amb.cellPath, eqs);
-    eqs.sort((a, b) => a.matchStart - b.matchStart);
+    _scanTextAll(text, amb.paraIndex, amb.cellPath, eqs, amb2, false);   // R294 (bracket off here, as before)
     const stillAmbig = amb2.length > 0;
 
     const parts = [];
@@ -2781,12 +2947,8 @@ function saveAmbigEdit(ambId, editedText, editNote) {
   const ambiguous = [];
   const paraIndex = amb.paraIndex;
   const cellPath  = amb.cellPath;
-  _scanTextForEquations(trimmed, paraIndex, cellPath, equations, ambiguous);
-  _scanStdLatexEquations(trimmed, paraIndex, cellPath, equations);
   const bracketEl = document.getElementById('bracket-mode');
-  if (!bracketEl || bracketEl.checked) {
-    _scanBracketEquations(trimmed, paraIndex, cellPath, equations);
-  }
+  _scanTextAll(trimmed, paraIndex, cellPath, equations, ambiguous, !bracketEl || bracketEl.checked);   // R294
 
   const paraKey = keyOf(paraIndex, cellPath);
   paraEdits.set(paraKey, trimmed);
@@ -3020,14 +3182,11 @@ async function onGenerate() {
 /** 단일 텍스트에서 수식 탐지 (위치순 정렬) — _scanTextForEquations 재사용 */
 function equationsInText(text) {
   const eqs = [], amb = [];
-  _scanTextForEquations(text, 0, null, eqs, amb);
-  _scanStdLatexEquations(text, 0, null, eqs);  // R5 격리 — 이 한 줄 제거 = std \(\)/\[\] 비활성
   // 격리 entry — bracket mode 가 켜져 있으면 ChatGPT-style `[\...]` 도 합산.
   // scanDocument 와 정책 일치 (한 곳만 매칭하고 다른 곳이 무시하면 변환 누락).
+  // R294: the same _scanTextAll as Scan (strip, overlap de-dup), so the file gets what the cards showed
   const bracketEl = (typeof document !== 'undefined') ? document.getElementById('bracket-mode') : null;
-  if (!bracketEl || bracketEl.checked) {
-    _scanBracketEquations(text, 0, null, eqs);
-  }
+  _scanTextAll(text, 0, null, eqs, amb, !bracketEl || bracketEl.checked);
   // Ambiguity 분기로 빠진 매칭도 합산한다. transform 단계에서 호출될 때는
   // 사용자가 이미 해석을 선택한 후라 selectedMap 에 옳은 latex 만 들어 있고,
   // caller 의 selectedMap filter 가 다른 옵션 매칭을 자연스럽게 거른다.
@@ -3343,8 +3502,1120 @@ function hasRenderError(svgEl) {
   );
 }
 
+/* ── R294: document macros — copied from the add-on (src/Sidebar.html, gdla-r291 = v21 + R291) ──────────────
+ * MACRO_CORE is the same text as the add-on's src/Macros.gs and src/Sidebar.html (tests/macros/run.js compares all
+ * three). The functions after it are the add-on's render / message glue, unchanged. The web differences are below the
+ * block (setDocMacros: definitions come from the .docx text, not from Google Docs™).
+ */
+// MACRO_CORE_BEGIN — identical in src/Macros.gs and src/Sidebar.html (tests/macros/run.js)
+const MACRO_DEFINERS = { newcommand: 1, renewcommand: 1, providecommand: 1, DeclareRobustCommand: 1, DeclareMathOperator: 1, def: 1, gdef: 1,
+  let: 1, newenvironment: 1, renewenvironment: 1, NewDocumentCommand: 1, RenewDocumentCommand: 1, ProvideDocumentCommand: 1,
+  DeclareDocumentCommand: 1 };   // R251h: the second line (_mcOtherAt_)
+// Recursion / growth guard, relative to the input (v20 review N3): a long formula v19 rendered must not be refused,
+// a macro defined through itself (`\newcommand{\a}{\a\a}`) must stop quickly.
+const MACRO_MAX_EXPANSIONS = 2000;    // at least this many expansions, or 4 per input character
+const MACRO_MAX_LENGTH = 20000;       // at least this long, or 20 × the input
+const MACRO_SCAN_LIMIT = 20000;       // a `{…}` / `[…]` read gives up after this many characters (unclosed brace, N4)
+
+function _mcSkipSpace_(s, i) { while (i < s.length && /\s/.test(s[i])) i++; return i; }
+
+/** A balanced `{…}` at s[i] → { body, end } | null. A `\` pairs with the next character. */
+function _mcGroup_(s, i) {
+  if (s[i] !== '{') return null;
+  let d = 0;
+  const stop = Math.min(s.length, i + MACRO_SCAN_LIMIT);
+  for (let k = i; k < stop; k++) {
+    const c = s[k];
+    if (c === '\\') { k++; continue; }
+    if (c === '{') d++;
+    else if (c === '}') { d--; if (d === 0) return { body: s.slice(i + 1, k), end: k + 1 }; }
+  }
+  return null;
+}
+
+/** `[…]` at s[i], its `]` outside braces → { body, end } | null. */
+function _mcOptional_(s, i) {
+  if (s[i] !== '[') return null;
+  let d = 0;
+  const stop = Math.min(s.length, i + MACRO_SCAN_LIMIT);
+  for (let k = i + 1; k < stop; k++) {
+    const c = s[k];
+    if (c === '\\') { k++; continue; }
+    if (c === '{') d++;
+    else if (c === '}') { if (d === 0) return null; d--; }
+    else if (c === ']' && d === 0) return { body: s.slice(i + 1, k), end: k + 1 };
+  }
+  return null;
+}
+
+/** The control sequence at s[i] (`\name` or a control symbol `\1`) → { name, end } | null. */
+function _mcCs_(s, i) {
+  if (s[i] !== '\\' || i + 1 >= s.length) return null;
+  const w = /^[A-Za-z]+/.exec(s.slice(i + 1, i + 81));
+  if (w) return { name: w[0], end: i + 1 + w[0].length };
+  return { name: s[i + 1], end: i + 2 };
+}
+
+/** Where reading goes on after a control sequence: TeX skips the spaces after a control word (`\def \d {…}`), not after a control symbol. */
+function _mcAfterCs_(s, n) { return /^[A-Za-z]/.test(n.name) ? _mcSkipSpace_(s, n.end) : n.end; }
+
 /**
- * R174: copied from the add-on (gdla-r133 feature/v16.1 src/Sidebar.html, R161) — keep the two identical.
+ * R251h: an undelimited argument at s[i], as TeX reads one (spaces before it skipped) — a `{…}` group, a control
+ * sequence or one character → { body, at, end } | null. `\newcommand{\NG}G` is LaTeX (body G), so it is read.
+ * Nothing there, `}`, `#`, `%` (a comment in LaTeX) or `$` (a formula ends in a paragraph's text) → null.
+ */
+function _mcArg_(s, i) {
+  i = _mcSkipSpace_(s, i);
+  if (i >= s.length) return null;
+  const c = s[i];
+  if (c === '{') { const g = _mcGroup_(s, i); return g ? { body: g.body, at: i, end: g.end } : null; }
+  if (c === '}' || c === '#' || c === '%' || c === '$') return null;
+  if (c === '\\') { const n = _mcCs_(s, i); return n ? { body: s.slice(i, n.end), at: i, end: n.end } : null; }
+  const w = s.codePointAt(i) > 0xffff ? 2 : 1;
+  return { body: s.slice(i, i + w), at: i, end: i + w };
+}
+
+/** The highest #n a replacement text uses (`##` is a literal #), or -1 when a `#` there is not #1…#9 / `##`. */
+function _mcBodyParam_(body) {
+  let hi = 0;
+  for (let k = 0; k < body.length; k++) {
+    const c = body[k];
+    if (c === '\\') { k++; continue; }
+    if (c !== '#') continue;
+    const n = body[k + 1];
+    if (n === '#') { k++; continue; }
+    if (n >= '1' && n <= '9') { hi = Math.max(hi, +n); k++; continue; }
+    return -1;
+  }
+  return hi;
+}
+
+/** One TeX token at s[i] → { tok, end } | null: a control sequence (spaces after a control word skipped), a run of spaces (' '), else one character. */
+function _mcTok_(s, i) {
+  if (i >= s.length) return null;
+  if (s[i] === '\\') {
+    const n = _mcCs_(s, i);
+    if (n) return { tok: s.slice(i, n.end), end: _mcAfterCs_(s, n) };
+  }
+  if (/\s/.test(s[i])) return { tok: ' ', end: _mcSkipSpace_(s, i) };
+  const w = s.codePointAt(i) > 0xffff ? 2 : 1;
+  return { tok: s.slice(i, i + w), end: i + w };
+}
+
+/**
+ * R251h: a \def's parameter text at s[k], up to the `{` of its body → { prefix, params, end } | null. LaTeX accepts
+ * delimited parameters (`\def\con#1=#2(#3){…}`, `\def\m2{…}`), so they are read: prefix = the tokens before #1, each
+ * param { n, delim } with the tokens after it (none = undelimited). `#{`, #n out of order, `}`, `%`, `$` → null.
+ */
+function _mcParamText_(s, k) {
+  const prefix = [], params = [];
+  const stop = Math.min(s.length, k + 200);
+  while (k < stop) {
+    const c = s[k];
+    if (c === '{') return { prefix: prefix, params: params, end: k };
+    if (c === '}' || c === '%' || c === '$') return null;
+    if (c === '#') {
+      if (s[k + 1] !== String(params.length + 1)) return null;
+      params.push({ n: params.length + 1, delim: [] });
+      k += 2;
+      continue;
+    }
+    const t = _mcTok_(s, k);
+    (params.length ? params[params.length - 1].delim : prefix).push(t.tok);
+    k = t.end;
+  }
+  return null;
+}
+
+/** Do the tokens `toks` stand at s[j]? → the index after them, or -1. */
+function _mcMatchToks_(s, j, toks) {
+  for (let t = 0; t < toks.length; t++) {
+    const r = _mcTok_(s, j);
+    if (!r || r.tok !== toks[t]) return -1;
+    j = r.end;
+  }
+  return j;
+}
+
+/**
+ * R251h: the arguments of a delimited \def's use at s[k] (just after its name), as TeX matches them → { args, end } |
+ * null when the use does not match the definition (TeX: "Use of \m doesn't match its definition" — left as written).
+ * A delimited argument runs to its delimiter outside braces; one that is a single `{…}` loses its braces.
+ */
+function _mcReadDelimited_(s, k, p) {
+  let j = _mcMatchToks_(s, k, p.prefix);
+  if (j < 0) return null;
+  const args = [];
+  for (let a = 0; a < p.params.length; a++) {
+    const delim = p.params[a].delim;
+    if (!delim.length) {
+      const g = _mcArg_(s, j);
+      if (!g) return null;
+      args.push(g.body); j = g.end;
+      continue;
+    }
+    let m = j, depth = 0, found = -1, after = -1;
+    while (m < s.length && m - j < MACRO_SCAN_LIMIT) {
+      if (depth === 0) { const e = _mcMatchToks_(s, m, delim); if (e >= 0) { found = m; after = e; break; } }
+      const r = _mcTok_(s, m);
+      if (r.tok === '{') depth++;
+      else if (r.tok === '}') { if (depth === 0) return null; depth--; }
+      m = r.end;
+    }
+    if (found < 0) return null;
+    let arg = s.slice(j, found);
+    if (arg[0] === '{') { const g = _mcGroup_(arg, 0); if (g && g.end === arg.length) arg = g.body; }
+    args.push(arg); j = after;
+  }
+  return { args: args, end: j };
+}
+
+/**
+ * R251h (user decision 2026-11-17, ordered by the corpus counts — \let 58 in 23 papers, \NewDocumentCommand 16 in 3,
+ * \newenvironment used in a formula 1): the other ways a paper defines a command.
+ *   \let\a\b  \let\a=\b  \let\a b  → { letTarget }   (macroTable: a copy of \b's definition at that point, or \b itself)
+ *   \NewDocumentCommand{\f}{s o O{x} m}{…} (+ Renew / Provide / Declare) → { spec, specRaw }   — m, o, O{default}, s
+ *   \newenvironment{e}[n][default]{begin}{end} (+ renew) → { env, endBody }
+ * Another argument type (d, r, e, v, +, ! …) or a form not read here → null: the formula says the form is not
+ * supported, never that the definition is broken.
+ */
+const MACRO_DOC_CMDS = { NewDocumentCommand: 1, RenewDocumentCommand: 1, ProvideDocumentCommand: 1, DeclareDocumentCommand: 1 };
+const MACRO_OTHER_DEFINERS = { let: 1, newenvironment: 1, renewenvironment: 1, NewDocumentCommand: 1, RenewDocumentCommand: 1,
+  ProvideDocumentCommand: 1, DeclareDocumentCommand: 1 };
+
+/** An xparse argument spec → [{ t: 'm'|'o'|'O'|'s', def }] | null (another type, more than 9). */
+function _mcSpec_(t) {
+  const out = [];
+  let k = 0;
+  while (k < t.length) {
+    const c = t[k];
+    if (/\s/.test(c)) { k++; continue; }
+    if (c === 'm' || c === 'o' || c === 's') { out.push({ t: c }); k++; continue; }
+    if (c === 'O') {
+      const g = _mcGroup_(t, _mcSkipSpace_(t, k + 1));
+      if (!g) return null;
+      out.push({ t: 'O', def: g.body }); k = g.end;
+      continue;
+    }
+    return null;
+  }
+  return out.length <= 9 ? out : null;
+}
+
+function _mcOtherAt_(s, i, cs) {
+  let k = _mcSkipSpace_(s, cs.end);
+  const done = function (d, end) {
+    d.kind = cs.name; d.start = i; d.end = end; d.src = s.slice(i, end);
+    if (d.opt === undefined) d.opt = null;
+    if (d.params === undefined) d.params = null;
+    return d;
+  };
+  if (cs.name === 'let') {
+    const n = _mcCs_(s, k);
+    if (!n || s[n.end] === '@') return null;
+    // <equals>: spaces, an optional `=`, then one optional space — and TeX reads a run of spaces as one (`\let\a=  b` → b)
+    let j = _mcSkipSpace_(s, n.end);
+    if (s[j] === '=') j = _mcSkipSpace_(s, j + 1);
+    if (j >= s.length || '{}%#$'.indexOf(s[j]) >= 0) return null;
+    let end = j + (s.codePointAt(j) > 0xffff ? 2 : 1);
+    if (s[j] === '\\') {
+      const t = _mcCs_(s, j);
+      // `\let\a\b@c`, `\let\a\@x`: a preamble's internal (@) name, meant under \makeatletter — not read (corpus gate)
+      if (!t || t.name === '@' || s[t.end] === '@') return null;
+      end = t.end;
+    }
+    return done({ name: n.name, nargs: 0, body: s.slice(j, end), letTarget: s.slice(j, end) }, end);
+  }
+  if (MACRO_DOC_CMDS[cs.name]) {
+    let name = null;
+    const g = _mcGroup_(s, k);
+    if (g) {
+      const m = /^\s*\\([A-Za-z]+)\s*$/.exec(g.body);
+      if (!m) return null;
+      name = m[1]; k = g.end;
+    } else {
+      const n = _mcCs_(s, k);
+      if (!n || !/^[A-Za-z]/.test(n.name)) return null;
+      name = n.name; k = n.end;
+    }
+    const sp = _mcGroup_(s, _mcSkipSpace_(s, k));
+    if (!sp) return null;
+    const spec = _mcSpec_(sp.body);
+    if (!spec) return null;
+    const bk = _mcSkipSpace_(s, sp.end);
+    const b = s[bk] === '{' ? _mcGroup_(s, bk) : null;
+    if (!b) return null;
+    const hi = _mcBodyParam_(b.body);
+    if (hi < 0 || hi > spec.length) return null;
+    return done({ name: name, nargs: spec.length, body: b.body, spec: spec, specRaw: sp.body }, b.end);
+  }
+  // \newenvironment{name}[n][default]{begin}{end}
+  if (s[k] === '*') k = _mcSkipSpace_(s, k + 1);
+  const g = _mcGroup_(s, k);
+  if (!g || !/^\s*[A-Za-z]+\*?\s*$/.test(g.body)) return null;
+  const name = g.body.trim();
+  k = _mcSkipSpace_(s, g.end);
+  let nargs = 0, opt = null;
+  const o1 = _mcOptional_(s, k);
+  if (o1) {
+    if (!/^\s*[0-9]\s*$/.test(o1.body)) return null;
+    nargs = +o1.body.trim(); k = _mcSkipSpace_(s, o1.end);
+    const o2 = _mcOptional_(s, k);
+    if (o2) { opt = o2.body; k = _mcSkipSpace_(s, o2.end); }
+  }
+  if (s[k] === '[' || (opt !== null && nargs < 1)) return null;
+  const b1 = _mcGroup_(s, k);
+  if (!b1) return null;
+  const b2 = _mcGroup_(s, _mcSkipSpace_(s, b1.end));
+  if (!b2) return null;
+  const hi = _mcBodyParam_(b1.body);
+  if (hi < 0 || hi > nargs || _mcBodyParam_(b2.body) !== 0) return null;
+  return done({ name: name, env: true, nargs: nargs, opt: opt, body: b1.body, endBody: b2.body }, b2.end);
+}
+
+// xparse values while a \NewDocumentCommand body is substituted: one character each, so `\IfBooleanTF#1` reads one token
+const MC_TRUE = '\u0002', MC_FALSE = '\u0003', MC_NOVALUE = '\u0004';
+const MC_IFS = /^\\If(Boolean|NoValue|Value)(TF|T|F)(?![A-Za-z])/;
+/** \IfBooleanTF / \IfNoValueTF / \IfValueTF (and the T / F forms) on the values above, as xparse decides them. */
+function _mcResolveIfs_(t) {
+  let out = '', i = 0;
+  while (i < t.length) {
+    const m = t[i] === '\\' ? MC_IFS.exec(t.slice(i, i + 20)) : null;
+    if (!m) {
+      if (t[i] === '\\') { out += t.slice(i, i + 2); i += 2; } else { out += t[i]; i++; }
+      continue;
+    }
+    let k = i + m[0].length;
+    const a = _mcArg_(t, k);
+    if (!a) { out += m[0]; i = k; continue; }
+    const v = a.body.trim();
+    // review 5 nit: a value handed on to another xparse command arrives written out (\BooleanTrue, -NoValue-)
+    const none = v === MC_NOVALUE || v === '-NoValue-';
+    const yes = m[1] === 'Boolean' ? (v === MC_TRUE || v === '\\BooleanTrue') : m[1] === 'NoValue' ? none : !none;
+    k = a.end;
+    let tb = '', fb = '', ok = true;
+    if (m[2] !== 'F') { const x = _mcArg_(t, k); if (x) { tb = x.body; k = x.end; } else ok = false; }
+    if (ok && m[2] !== 'T') { const x = _mcArg_(t, k); if (x) { fb = x.body; k = x.end; } else ok = false; }
+    if (!ok) { out += m[0]; i = i + m[0].length; continue; }
+    out += _mcResolveIfs_(yes ? tb : fb);
+    i = k;
+  }
+  return out;
+}
+/** A substituted xparse body: its conditions decided, a value used as it is written out the way xparse does. */
+function _mcXparseOut_(t) {
+  return _mcResolveIfs_(t).split(MC_TRUE).join('\\BooleanTrue ').split(MC_FALSE).join('\\BooleanFalse ').split(MC_NOVALUE).join('-NoValue-');
+}
+
+/** The arguments of a use at s[k] (just after the name) → { args, end } | null when they are missing. */
+function _mcReadArgs_(s, k, d, cs) {
+  const args = [], fromDefault = [];
+  if (d.params) return _mcReadDelimited_(s, _mcAfterCs_(s, cs), d.params);   // a delimited \def — as TeX matches it
+  const items = d.spec || null;
+  const n = items ? items.length : d.nargs;
+  for (let a = 0; a < n; a++) {
+    const j = _mcSkipSpace_(s, k);
+    const it = items ? items[a] : (a === 0 && d.opt !== null ? { t: 'O', def: d.opt } : { t: 'm' });
+    if (it.t === 's') { if (s[j] === '*') { args.push(MC_TRUE); k = j + 1; } else args.push(MC_FALSE); continue; }
+    if (it.t === 'o' || it.t === 'O') {
+      const o = _mcOptional_(s, j);
+      if (o) { args.push(o.body); k = o.end; } else if (it.t === 'o') args.push(MC_NOVALUE); else { args.push(it.def); fromDefault.push(a); }
+      continue;
+    }
+    if (j >= s.length || s[j] === '}') return null;
+    if (s[j] === '{') {
+      const g = _mcGroup_(s, j);
+      if (!g) return null;
+      args.push(g.body); k = g.end;
+    } else if (s[j] === '\\') {
+      const a2 = _mcCs_(s, j);
+      args.push(s.slice(j, a2.end)); k = a2.end;
+    } else { args.push(s[j]); k = j + 1; }
+  }
+  // review 5 nit: an xparse default may name another argument (`O{#2}`) — filled in once all are read
+  if (items) fromDefault.forEach(function (a) { if (args[a].indexOf('#') >= 0) args[a] = _mcSubstitute_(args[a], args, MACRO_MAX_LENGTH, 'default'); });
+  return { args: args, end: k };
+}
+
+/** `\begin{e}` of a user environment, its arguments at s[k] → { args, content, end } (after its `\end{e}`) | null. */
+function _mcEnvironmentAt_(s, k, name, d) {
+  const r = _mcReadArgs_(s, k, d, null);
+  if (!r) return null;
+  const open = '\\begin{' + name + '}', close = '\\end{' + name + '}';
+  let depth = 1, j = r.end;
+  const stop = Math.min(s.length, r.end + MACRO_SCAN_LIMIT);
+  while (j < stop) {
+    if (s[j] !== '\\') { j++; continue; }
+    if (s.startsWith(open, j)) { depth++; j += open.length; continue; }
+    if (s.startsWith(close, j)) { if (--depth === 0) return { args: r.args, content: s.slice(r.end, j), end: j + close.length }; j += close.length; continue; }
+    j += 2;
+  }
+  return null;
+}
+
+/**
+ * One definition starting at s[i] → { name, nargs, opt, body, kind, start, end, src, params } | null — what pdflatex
+ * accepts is read (R251h differential gate, tests/macros/corpus_gate.js):
+ *   \newcommand{\NF}{\mathrm{NF}}   \newcommand\NF{…}   \newcommand {\NF} {…}   \newcommand*{\NF}{…}
+ *   \newcommand{\NG}G   \newcommand\NG\alpha   — the replacement text is one argument: a group or one token (R251h)
+ *   \newcommand{\f}[2][x]{#1+#2}
+ *   \newcommand{\g[1]}{…} — LaTeX reads it as \newcommand\g[1][0]{…}: the argument is optional, default 0 (R251h)
+ *   \DeclareMathOperator{\Pois}{Pois} → body \operatorname{Pois}   (`*` → \operatorname*)
+ *   \def\NF{…}   \def \NF {…}   \def\f#1#2{…}   \def\con#1=#2(#3){…} (delimited → params, R251h)
+ * A body using #n beyond its arguments (or a stray #) is no definition: pdflatex stops on it.
+ */
+function _mcDefinitionAt_(s, i) {
+  const cs = _mcCs_(s, i);
+  if (!cs || !MACRO_DEFINERS[cs.name]) return null;
+  if (MACRO_OTHER_DEFINERS[cs.name]) return _mcOtherAt_(s, i, cs);
+  const isDef = cs.name === 'def' || cs.name === 'gdef';
+  let k = _mcSkipSpace_(s, cs.end), star = false;
+  if (!isDef && s[k] === '*') { star = true; k = _mcSkipSpace_(s, k + 1); }
+  let name = null, nargs = 0, opt = null, body = null, params = null;
+  if (isDef) {
+    const n = _mcCs_(s, k);
+    if (!n) return null;
+    name = n.name;
+    const pt = _mcParamText_(s, _mcAfterCs_(s, n));
+    if (!pt) return null;
+    pt.raw = s.slice(_mcAfterCs_(s, n), pt.end);   // as written: Export writes the \def again from it
+    nargs = pt.params.length;
+    if (pt.prefix.length || pt.params.some(function (p) { return p.delim.length; })) params = pt;
+    const g = _mcGroup_(s, pt.end);
+    if (!g) return null;
+    body = g.body; k = g.end;
+  } else {
+    let inGroup = false;
+    const g = _mcGroup_(s, k);
+    if (g) {
+      const m = /^\s*\\([A-Za-z]+|[^A-Za-z\s])\s*(?:\[\s*([0-9])\s*\])?\s*$/.exec(g.body);
+      if (!m) return null;
+      name = m[1]; if (m[2]) { nargs = +m[2]; inGroup = true; }
+      k = g.end;
+    } else {
+      const n = _mcCs_(s, k);
+      if (!n) return null;
+      name = n.name; k = n.end;
+    }
+    k = _mcSkipSpace_(s, k);
+    if (cs.name === 'DeclareMathOperator') {
+      const t = _mcArg_(s, k);
+      if (!t) return null;
+      body = '\\operatorname' + (star ? '*' : '') + '{' + t.body + '}'; k = t.end;
+    } else {
+      if (inGroup) {
+        const o2 = _mcOptional_(s, k);
+        if (o2) { opt = o2.body; k = _mcSkipSpace_(s, o2.end); } else opt = '0';
+      } else {
+        const o1 = _mcOptional_(s, k);
+        if (o1) {
+          if (!/^\s*[0-9]\s*$/.test(o1.body)) return null;
+          nargs = +o1.body.trim(); k = _mcSkipSpace_(s, o1.end);
+          const o2 = _mcOptional_(s, k);
+          if (o2) { opt = o2.body; k = _mcSkipSpace_(s, o2.end); }
+        }
+      }
+      if (s[k] === '[') return null;        // an unclosed `[`: LaTeX reads on for its `]` (runaway), never a body `[`
+      const b = _mcArg_(s, k);
+      if (!b) return null;
+      body = b.body; k = b.end;
+    }
+  }
+  if (nargs > 9 || (opt !== null && nargs < 1)) return null;
+  const hi = _mcBodyParam_(body);
+  if (hi < 0 || hi > nargs) return null;
+  return { name: name, nargs: nargs, opt: opt, body: body, kind: cs.name, start: i, end: k, src: s.slice(i, k), params: params };
+}
+
+/**
+ * A `\renewcommand` / `\def` of a LaTeX setting (`\arraystretch`, `\baselinestretch`, `\theequation` …) is not a user
+ * macro (v20 final review N1): it is never read as a definition, so it stays where it is written — in the formula for
+ * the renderer, in the body for Export — as in v19. Lifted to the preamble it would change every table of the paper.
+ */
+const MACRO_LATEX_SETTINGS = { arraystretch: 1, baselinestretch: 1, familydefault: 1, rmdefault: 1, sfdefault: 1,
+  ttdefault: 1, bfdefault: 1, mddefault: 1, itdefault: 1, labelenumi: 1, labelenumii: 1, labelenumiii: 1, labelenumiv: 1,
+  labelitemi: 1, labelitemii: 1, labelitemiii: 1, labelitemiv: 1, figurename: 1, tablename: 1, refname: 1, bibname: 1,
+  abstractname: 1, contentsname: 1, listfigurename: 1, listtablename: 1, appendixname: 1, indexname: 1, partname: 1,
+  chaptername: 1, proofname: 1, today: 1,
+  // a counter's printed form — named one by one: `\theta` is a user's macro, not a counter (review 4)
+  theequation: 1, thesection: 1, thesubsection: 1, thesubsubsection: 1, theparagraph: 1, thesubparagraph: 1,
+  thefigure: 1, thetable: 1, thepage: 1, thefootnote: 1, thempfootnote: 1, theenumi: 1, theenumii: 1, theenumiii: 1,
+  theenumiv: 1, thechapter: 1, thepart: 1 };
+function _mcIsLatexSetting_(d) {
+  if (d.kind !== 'renewcommand' && d.kind !== 'def' && d.kind !== 'gdef') return false;
+  return Object.prototype.hasOwnProperty.call(MACRO_LATEX_SETTINGS, d.name);
+}
+
+/** Every definition in a text, in order. Text between them is not read. */
+function macroFindDefinitions(text) {
+  const s = String(text == null ? '' : text);
+  const out = [];
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\') continue;
+    const d = _mcDefinitionAt_(s, i);
+    if (d && _mcIsLatexSetting_(d)) { i = d.end - 1; continue; }
+    if (d) { out.push(d); i = d.end - 1; continue; }
+    i++;                                    // `\\newcommand` is a line break, then letters
+  }
+  return out;
+}
+
+/** A paragraph's text with its LaTeX comment cut off → { code, comment } (`\%` is no comment). */
+function _mcCode_(t) {
+  for (let k = 0; k < t.length; k++) {
+    if (t[k] === '\\') { k++; continue; }
+    if (t[k] === '%') return { code: t.slice(0, k), comment: true };
+  }
+  return { code: t, comment: false };
+}
+
+/** `{` minus `}` in a text (`\{`, `\}` are no braces). */
+function _mcDepth_(t) {
+  let d = 0;
+  for (let k = 0; k < t.length; k++) {
+    if (t[k] === '\\') { k++; continue; }
+    if (t[k] === '{') d++; else if (t[k] === '}') d--;
+  }
+  return d;
+}
+
+/**
+ * R251h: a definition that goes on over the next paragraphs — a preamble pasted into a Doc lands one source line a
+ * paragraph: `\newcommand{\qed}{…` + `…}`, or `\newcommand{\f}[1]%` + `{…}` (corpus gate: 127 such definitions in 260
+ * papers). The next paragraph is joined only while a brace is still open or when it starts with `{` / `[`, at most 40
+ * of them and MACRO_SCAN_LIMIT characters: an unclosed brace still never swallows the document (v20 review N4). A `%`
+ * comment ends with its paragraph and takes the line end with it, as in LaTeX.
+ * review 5: never across prose — a paragraph that reads as a sentence (_MC_PROSE_) ends the joining, and an empty one
+ * is joined only when the next one is no sentence. The definition is then unclosed (the broken line), and its
+ * paragraphs stay in the Export body.
+ * → { def, q, rest } — q: the paragraph the definition ends in, rest: the text after it there — | null.
+ */
+/**
+ * Does a paragraph read as a sentence, not as LaTeX source? Without its comment, its `$…$` and its commands: four plain
+ * words in a row ("We study the case."), or two next to a formula ("Then $\NH$ holds}."). Source lines in the corpus
+ * gate (`height5.4pt width0.7pt}}}}`, `\hbox{$\mathchar"218$}}`, `\node at ($(#1)$) {#4};`) do not.
+ * R251k (follow-up review): only words at the definition body's own level count — `\text{under the null hypothesis}}`,
+ * `\text{otherwise, for all real x}` are source, a group's words are its argument, never a sentence of the Doc.
+ * R251l: `depth` = the braces the joined definition has open before this line (1 = inside `\newcommand{\X}{`), so a
+ * line that goes on inside a `\text{` opened on the line before (depth 2) is source too. Words count at depth ≤ 1:
+ * the prose after an unclosed `\newcommand{\NH}{\mathrm{NH}` (depth 1) is still a sentence.
+ */
+function _MC_PROSE_(t, depth) {
+  const code = _mcCode_(t).code;
+  // a group that starts the line (`{A generalization of …}`, a title's body) or a #n is source, whatever its words
+  if (/^\s*[{[]/.test(code) || /#[1-9#]/.test(code)) return false;
+  const hasMath = code.indexOf('$') >= 0;
+  let top = '', d = depth == null ? 1 : Math.max(0, depth);   // only text at depth ≤ 1 (`\{` is no brace)
+  for (let k = 0; k < code.length; k++) {
+    const c = code[k];
+    if (c === '\\') { if (d <= 1) top += code.slice(k, k + 2); k++; continue; }
+    if (c === '{') { d++; top += ' '; continue; }
+    if (c === '}') { if (d > 0) d--; top += ' '; continue; }
+    if (d <= 1) top += c;
+  }
+  const words = top.replace(/\$[^$]*\$/g, ' ').replace(/\\[A-Za-z]+|\\./g, ' ');
+  let run = 0, best = 0;
+  words.split(/\s+/).forEach(function (w) {
+    if (/^[({[]?[A-Za-z]{2,}[.,;:!?)}\]]*$/.test(w)) { run++; if (run > best) best = run; } else if (w) run = 0;
+  });
+  // a line that starts with a command (`\coordinate (center) at ($…$);`) is a sentence only at four words
+  return best >= 4 || (hasMath && best >= 2 && !/^\s*\\/.test(code));
+}
+const _MC_SOURCE_LINE_ = function (t, depth) { return !/^\s*$/.test(t) && !_MC_PROSE_(t, depth); };
+function _mcJoinedAt_(ps, p, s, i) {
+  let joined = '', depth = 0, firstLen = 0, prevComment = false;
+  const at = [];
+  for (let q = p; q < ps.length && q - p <= 40; q++) {
+    const c = _mcCode_(q === p ? s.slice(i) : ps[q]);
+    if (q > p) {
+      if (/^\s*$/.test(ps[q]) ? !(q + 1 < ps.length && _MC_SOURCE_LINE_(ps[q + 1], depth)) : !_MC_SOURCE_LINE_(ps[q], depth)) return null;
+      if (depth <= 0 && !/^\s*[{[]/.test(c.code)) return null;
+      // a line end is a space in TeX — written as one (v20 final live C14: a `\n` inside \text{…} was dropped by MathJax,
+      // "under the" + "null" became "thenull"); after a lone `\` it stays a line end (TeX's control symbol \^^M)
+      joined += prevComment ? '' : (/(^|[^\\])(\\\\)*\\$/.test(joined) ? '\n' : ' ');
+      // TeX skips the spaces a line starts with; an empty line is a \par (corpus gate: indented bodies, blank lines)
+      c.code = /^\s*$/.test(c.code) && !c.comment ? '\\par' : c.code.replace(/^\s+/, '');
+    }
+    at.push({ q: q, start: joined.length, code: c.code });
+    joined += c.code; prevComment = c.comment; depth += _mcDepth_(c.code);
+    if (q === p) { firstLen = joined.length; continue; }
+    if (joined.length > MACRO_SCAN_LIMIT) return null;
+    if (depth > 0) continue;
+    const d = _mcDefinitionAt_(joined, 0);
+    if (!d || d.end <= firstLen) continue;
+    let e = at[0];
+    for (let t = 1; t < at.length; t++) if (at[t].start <= d.end) e = at[t];
+    return { def: d, q: e.q, rest: e.code.slice(Math.max(0, d.end - e.start)) };
+  }
+  return null;
+}
+
+/**
+ * The definitions (and, R251g, the broken ones) of a whole document text, paragraph by paragraph (v20 review N4): the
+ * sidebar reads the same units as Scan and Export (one paragraph each). A definition that cannot be read in its
+ * paragraph is tried over the next ones (_mcJoinedAt_, R251h) before it counts as broken.
+ */
+function _mcWalkDocument_(text) {
+  const ps = String(text == null ? '' : text).split(/\r?\n/);
+  const defs = [], broken = [];
+  let p = 0, cur = null;
+  while (p < ps.length) {
+    const s = cur !== null ? cur : ps[p];
+    let next = p + 1;
+    cur = null;
+    if (s.indexOf('\\') >= 0) {
+      for (let i = 0; i < s.length; i++) {
+        if (s[i] !== '\\') continue;
+        const d = _mcDefinitionAt_(s, i);
+        if (d) { if (!_mcIsLatexSetting_(d)) defs.push(d); i = d.end - 1; continue; }
+        const cs = _mcCs_(s, i);
+        if (cs && MACRO_DEFINERS[cs.name]) {
+          const j = _mcJoinedAt_(ps, p, s, i);
+          if (j) { if (!_mcIsLatexSetting_(j.def)) defs.push(j.def); cur = j.rest; next = j.q; break; }
+          const b = _mcBrokenAt_(s, i);
+          if (b) broken.push(b);
+        }
+        i++;                                // `\\newcommand` is a line break, then letters
+      }
+    }
+    p = next;
+  }
+  return { defs: defs, broken: broken };
+}
+
+/** The definitions of a whole document text (_mcWalkDocument_). */
+function macroFindDocumentDefinitions(text) { return _mcWalkDocument_(text).defs; }
+
+/** How to write a definition of `name` (R251h: the fix in the failure line, with the user's own name and command). */
+function _mcFix_(kind, star, name, nargs, defParams) {
+  if (kind === 'def' || kind === 'gdef') return '\\' + kind + '\\' + name + (defParams || '') + '{...}';
+  if (kind === 'DeclareMathOperator') return '\\DeclareMathOperator' + (star ? '*' : '') + '{\\' + name + '}{...}';
+  return '\\' + kind + (star ? '*' : '') + '{\\' + name + '}' + (nargs ? '[' + nargs + ']' : '') + '{...}';
+}
+
+/**
+ * R251g/R251h: a definition that starts (`\newcommand{\NH}`, `\def\NH` …) but that LaTeX would not accept either →
+ * { name, reason, fix } | null, so the sidebar says what is wrong and how to write it instead of "add a line like
+ * \newcommand…". Only a letters-only name a user could define: a LaTeX setting, a control symbol or a name that cannot
+ * be made out is no broken definition (null). reason: a few plain words; fix: _mcFix_.
+ */
+function _mcBrokenAt_(s, i) {
+  const cs = _mcCs_(s, i);
+  if (!cs || !MACRO_DEFINERS[cs.name] || MACRO_OTHER_DEFINERS[cs.name] || _mcDefinitionAt_(s, i)) return null;
+  const isDef = cs.name === 'def' || cs.name === 'gdef';
+  let k = _mcSkipSpace_(s, cs.end), star = false;
+  if (!isDef && s[k] === '*') { star = true; k = _mcSkipSpace_(s, k + 1); }
+  let name = '', reason = '', nargs = 0, fixArgs = 0, defParams = '';
+  // the use of #n in a replacement text → its reason, or ''
+  const params = function (b) {
+    const hi = _mcBodyParam_(b);
+    if (hi < 0) return 'a # that is not #1 to #9';
+    if (hi > nargs) { fixArgs = hi; return 'uses #' + hi + ' but takes ' + (nargs ? nargs + (nargs === 1 ? ' argument' : ' arguments') : 'no arguments'); }
+    return '';
+  };
+  // the replacement text at s[j] → its reason, or '' when it reads fine
+  const body = function (j) {
+    j = _mcSkipSpace_(s, j);
+    if (s[j] === '{') { const g = _mcGroup_(s, j); return g ? params(g.body) : 'closing brace missing'; }
+    const a = _mcArg_(s, j);
+    return a ? params(a.body) : 'nothing after the name';
+  };
+  if (isDef) {
+    const n = _mcCs_(s, k);
+    if (!n) return null;
+    name = n.name;
+    const j = _mcAfterCs_(s, n);
+    if (j >= s.length || s[j] === '$') reason = 'nothing after the name';
+    else {
+      const pt = _mcParamText_(s, j);
+      if (!pt) return null;                 // a parameter text with no body yet: not read, not reported
+      nargs = pt.params.length;
+      defParams = s.slice(j, pt.end).trim();
+      reason = s[pt.end] === '{' && !_mcGroup_(s, pt.end) ? 'closing brace missing' : params(_mcGroup_(s, pt.end).body);
+      if (fixArgs) defParams = '';
+    }
+    if (fixArgs) for (let a = 1; a <= fixArgs; a++) defParams += '#' + a;
+  } else {
+    let inGroup = false;
+    if (s[k] === '{') {
+      const g = _mcGroup_(s, k);
+      if (!g) {
+        const m = /^\{\s*\\([A-Za-z]+)/.exec(s.slice(k, k + 90));
+        if (!m) return null;
+        name = m[1]; reason = 'closing brace missing';
+      } else {
+        const m = /^\s*\\([A-Za-z]+|[^A-Za-z\s])\s*(?:\[\s*([0-9])\s*\])?\s*$/.exec(g.body);
+        if (!m) return null;
+        name = m[1]; if (m[2]) { nargs = +m[2]; inGroup = true; }
+        k = g.end;
+      }
+    } else {
+      const n = _mcCs_(s, k);
+      if (!n) return null;
+      name = n.name; k = n.end;
+    }
+    if (!reason && cs.name === 'DeclareMathOperator') reason = body(k);
+    else if (!reason) {
+      k = _mcSkipSpace_(s, k);
+      if (s[k] === '[') {
+        const o1 = _mcOptional_(s, k);
+        if (!o1) { reason = 'closing bracket missing'; if (!inGroup && /^\[\s*[1-9]/.test(s.slice(k, k + 8))) fixArgs = +/[1-9]/.exec(s.slice(k, k + 8))[0]; }
+        else if (inGroup) k = o1.end;
+        else if (!/^\s*[0-9]\s*$/.test(o1.body)) { reason = 'argument count must be 1-9'; fixArgs = 1; }
+        else {
+          nargs = +o1.body.trim();
+          k = _mcSkipSpace_(s, o1.end);
+          if (s[k] === '[') {
+            const o2 = _mcOptional_(s, k);
+            if (!o2) reason = 'closing bracket missing';
+            else if (nargs < 1) { reason = 'argument count must be 1-9'; fixArgs = 1; }
+            else k = o2.end;
+          }
+        }
+      }
+      if (!reason) reason = body(k);
+    }
+  }
+  if (!reason || !/^[A-Za-z]+$/.test(name)) return null;
+  if (_mcIsLatexSetting_({ kind: cs.name, name: name })) return null;
+  return { name: name, reason: reason, fix: _mcFix_(cs.name, star, name, fixArgs || nargs, defParams) };
+}
+
+/** R251g: every broken definition in a text, in order → [{ name, reason, fix }]. */
+function macroFindBrokenDefinitions(text) {
+  const s = String(text == null ? '' : text);
+  const out = [];
+  if (!/\\(newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|g?def)(?![A-Za-z])/.test(s)) return out;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\') continue;
+    const d = _mcDefinitionAt_(s, i);
+    if (d) { i = d.end - 1; continue; }
+    const b = _mcBrokenAt_(s, i);
+    if (b) out.push(b);
+    i++;                                    // `\\newcommand` is a line break, then letters
+  }
+  return out;
+}
+
+/** R251g: the broken definitions of a whole document text — those that do not read over the next paragraphs either. */
+function macroFindDocumentBroken(text) { return _mcWalkDocument_(text).broken; }
+
+/**
+ * R251h: the failure line for a broken definition, with the user's own name — no "Render failed:", one line:
+ *   The definition of \NG is incomplete (closing brace missing) - write it as \newcommand{\NG}{...}, then click Scan Document again.
+ * `then` ends it (", then click Scan Document again" on a card; none on the Equation tab, whose preview redraws itself).
+ */
+function macroBrokenLine(b, then) {
+  const missing = /missing|nothing after/.test(b.reason);
+  return 'The definition of \\' + b.name + (missing ? ' is incomplete (' : ' is not valid LaTeX (') + b.reason + ') - write it as ' +
+         b.fix + (then ? ', then ' + then : '') + '.';
+}
+
+/**
+ * R251h (user decision 2026-11-17): a definition in a formula written a way the add-on does not read (`\edef`, an
+ * xparse `r()` argument, `\def\f#1#{…}` …) — valid LaTeX, so never "broken" — → one line with the user's own name:
+ *   This way of defining \f is not supported - write it as \newcommand{\f}{...}.
+ * `left`: the definer macroLeftoverDefiner found in `latex`.
+ */
+function macroUnsupportedLine(latex, left) {
+  const s = String(latex == null ? '' : latex);
+  const at = s.indexOf(left);
+  const m = at < 0 ? null : /^\*?\s*\{?\s*\\([A-Za-z]+)/.exec(s.slice(at + left.length, at + left.length + 90));
+  const name = m ? '\\' + m[1] : '';
+  return 'This way of defining ' + (name ? name + ' ' : '') + 'is not supported - write it as \\newcommand{' + (name || '\\name') + '}{...}.';
+}
+
+/** Is this message one of the definition lines (macroBrokenLine; R251m: Sidebar definitionBlameLine)? */
+function macroIsBrokenLine(message) {
+  return /^The definition of \\[A-Za-z]+ (is (incomplete|not valid LaTeX)|in the document|in this formula) \(/.test(String(message || ''));
+}
+
+/**
+ * v20 final live: any of the add-on's own lines a render can end in — a definition line, the not-supported line
+ * (macroUnsupportedLine), the \pu line. Shown as they are: no "Render failed:" / "Error: ", the card's ends in
+ * ", then click Scan Document again.".
+ */
+function macroIsOwnLine(message) {
+  const m = String(message || '');
+  return macroIsBrokenLine(m) || /^This way of defining /.test(m) || /^\\pu is not in LaTeX's mhchem package/.test(m);
+}
+
+/** `s` with every definition taken out → { rest, defs }. */
+function macroStripDefinitions(latex) {
+  const s = String(latex == null ? '' : latex);
+  const defs = macroFindDefinitions(s);
+  let rest = '', at = 0;
+  for (let k = 0; k < defs.length; k++) { rest += s.slice(at, defs[k].start); at = defs[k].end; }
+  rest += s.slice(at);
+  return { rest: rest, defs: defs };
+}
+
+/** Is this equation's LaTeX nothing but definitions (Scan shows no card for it)? */
+function macroIsDefinitionOnly(latex) {
+  const r = macroStripDefinitions(latex);
+  return r.defs.length > 0 && /^\s*$/.test(r.rest);
+}
+
+/**
+ * name → definition. Later ones win, except a `\providecommand` of a name already there. Names made of letters only:
+ * a control symbol (`\@`, `\,`, `\1`) redefined in a document is not applied — Export never lifts one either (v20
+ * re-review N-b; review N7). A definition applies to the whole document, wherever it is written — also one inside a
+ * formula: `$\renewcommand{\NF}{M}\NF$` changes \NF for every other card too, and Export lifts it to the preamble, so
+ * the .tex does the same (N-a). This is the add-on's rule, not LaTeX's: in LaTeX a definition inside `$…$` ends with
+ * that formula's group (v20 final review N2).
+ */
+function macroTable(defs) {
+  const t = {};
+  const has = function (n) { return Object.prototype.hasOwnProperty.call(t, n); };
+  (defs || []).forEach(function (d) {
+    if (d && d.env) {                       // R251h: an environment, keyed by its \begin
+      if (!/^[A-Za-z]+\*?$/.test(d.name)) return;
+      t['\\begin{' + d.name + '}'] = d;
+      return;
+    }
+    if (!d || !d.name || !/^[A-Za-z]+$/.test(d.name)) return;
+    // a \providecommand keeps a name already defined — by the document; a built-in (R251i) is no definition of it
+    // (review 5: Export writes the user's \providecommand, so the PNG must use it too)
+    if ((d.kind === 'providecommand' || d.kind === 'ProvideDocumentCommand') && has(d.name) && !t[d.name].isBuiltin) return;
+    if (d.kind === 'let') {                 // R251h: \let copies what \b means at this point — a user macro, else \b itself
+      const tn = /^\\([A-Za-z]+)$/.exec(d.letTarget);
+      if (tn && has(tn[1])) { t[d.name] = Object.assign({}, t[tn[1]], { name: d.name, src: d.src, letCopy: true, isBuiltin: false }); return; }
+      t[d.name] = Object.assign({}, d, { builtin: d.letTarget });
+      return;
+    }
+    t[d.name] = d;
+  });
+  return t;
+}
+
+/** Does `s` end in a control word (`\alpha`)? Walks back over the letters only — never the whole string (S1). */
+function _mcEndsInWord_(s) {
+  let k = s.length - 1;
+  while (k >= 0 && /[A-Za-z]/.test(s[k])) k--;
+  return k < s.length - 1 && k >= 0 && s[k] === '\\';
+}
+
+/** A definition's body with #1…#9 replaced (`##` → `#`), never longer than `limit` (S1: stops inside, not after). */
+function _mcSubstitute_(body, args, limit, name) {
+  const parts = [];
+  let len = 0, tail = '';                   // tail: the last piece pushed (a control word must not glue to letters)
+  const push = function (piece) {
+    if (!piece) return;
+    if (_mcEndsInWord_(tail) && /^[A-Za-z]/.test(piece)) { parts.push(' '); len++; }
+    parts.push(piece); len += piece.length; tail = piece;
+    if (len > limit) throw new Error('\\' + name + ' expands without end — check its definition in the document.');
+  };
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === '\\' && i + 1 < body.length) {
+      const cs = _mcCs_(body, i);
+      push(body.slice(i, cs.end)); i = cs.end - 1; continue;
+    }
+    if (c === '#' && i + 1 < body.length) {
+      const n = body[i + 1];
+      if (n === '#') { push('#'); i++; continue; }
+      if (n >= '1' && n <= '9') { push(args[+n - 1] == null ? '' : args[+n - 1]); i++; continue; }
+    }
+    push(c);
+  }
+  return parts.join('');
+}
+
+/**
+ * The LaTeX with every user macro expanded, as TeX would read it: arguments are `{…}` groups, a control sequence or
+ * one character; an optional first argument `[…]` falls back to the default. A macro whose arguments are missing is
+ * left as written. A definition inside the formula (`\newcommand{\NF}{…}\NF_x`) is copied as written, never expanded
+ * into (v20 review B1 — the renderer reads it itself). Throws when the expansion does not end.
+ */
+function macroExpand(latex, table) {
+  let s = String(latex == null ? '' : latex);
+  if (!table) return s;
+  const maxCount = Math.max(MACRO_MAX_EXPANSIONS, 4 * s.length);
+  const maxLen = Math.max(MACRO_MAX_LENGTH, 20 * s.length);
+  const out = [];
+  let outLen = 0, tail = '', count = 0, first = '';   // first: the macro the user wrote, named in the error (N-e)
+  const emit = function (piece) { out.push(piece); outLen += piece.length; tail = piece; };
+  let i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c !== '\\') { emit(c); i++; continue; }
+    const cs = _mcCs_(s, i);
+    if (!cs) { emit(c); i++; continue; }
+    if (MACRO_DEFINERS[cs.name]) {
+      const def = _mcDefinitionAt_(s, i);
+      if (def) { emit(def.src); i = def.end; continue; }
+    }
+    if (cs.name === 'begin') {               // R251h: a user environment
+      const en = /^\s*\{([A-Za-z]+\*?)\}/.exec(s.slice(cs.end, cs.end + 60));
+      const ed = en && Object.prototype.hasOwnProperty.call(table, '\\begin{' + en[1] + '}') ? table['\\begin{' + en[1] + '}'] : null;
+      const r = ed ? _mcEnvironmentAt_(s, cs.end + en[0].length, en[1], ed) : null;
+      if (!r) { emit(s.slice(i, cs.end)); i = cs.end; continue; }
+      if (!first) first = en[1];
+      if (++count > maxCount) throw new Error('\\' + first + ' expands without end — check its definition in the document.');
+      const rest = s.slice(r.end);
+      const rep = _mcSubstitute_(ed.body, r.args, maxLen - outLen - rest.length, first) + r.content + ed.endBody;
+      if (_mcEndsInWord_(tail) && /^[A-Za-z]/.test(rep)) emit(' ');
+      s = rep + ((_mcEndsInWord_(rep) && /^[A-Za-z]/.test(rest)) ? ' ' : '') + rest;
+      i = 0;
+      if (outLen + s.length > maxLen) throw new Error('\\' + first + ' expands without end — check its definition in the document.');
+      continue;
+    }
+    const d = Object.prototype.hasOwnProperty.call(table, cs.name) ? table[cs.name] : null;
+    if (!d) { emit(s.slice(i, cs.end)); i = cs.end; continue; }
+    if (d.isBuiltin && MACRO_BUILTIN_SIZED[cs.name]) {   // review 5: `\left\llbracket` — each bracket gets the size
+      let p = out.length - 1;
+      while (p >= 0 && /^\s*$/.test(out[p])) p--;
+      if (p >= 0 && MACRO_SIZERS.test(out[p])) {
+        if (++count > maxCount) throw new Error('\\' + (first || cs.name) + ' expands without end — check its definition in the document.');
+        const br = MACRO_BUILTIN_SIZED[cs.name];
+        emit(br + '\\mkern-3.2mu' + out[p] + br);
+        i = cs.end;
+        continue;
+      }
+    }
+    if (d.builtin) {                        // R251h: \let\a\sqrt — \a is the renderer's own \sqrt, never re-read
+      if (!first) first = cs.name;
+      if (++count > maxCount) throw new Error('\\' + first + ' expands without end — check its definition in the document.');
+      if (_mcEndsInWord_(tail) && /^[A-Za-z]/.test(d.builtin)) emit(' ');
+      emit(d.builtin);
+      i = cs.end;
+      continue;
+    }
+    const ra = _mcReadArgs_(s, cs.end, d, cs);
+    if (!ra) { emit(s.slice(i, cs.end)); i = cs.end; continue; }
+    const args = ra.args, k = ra.end;
+    if (!first) first = cs.name;
+    if (++count > maxCount) throw new Error('\\' + first + ' expands without end — check its definition in the document.');
+    const rest = s.slice(k);
+    let rep = _mcSubstitute_(d.body, args, maxLen - outLen - rest.length, first);
+    if (d.spec) rep = _mcXparseOut_(rep);
+    if (_mcEndsInWord_(tail) && /^[A-Za-z]/.test(rep)) emit(' ');
+    s = rep + ((_mcEndsInWord_(rep) && /^[A-Za-z]/.test(rest)) ? ' ' : '') + rest;
+    i = 0;
+    if (outLen + s.length > maxLen) throw new Error('\\' + first + ' expands without end — check its definition in the document.');
+  }
+  return out.join('');
+}
+
+/**
+ * v20 re-review S-E: a definer still in the LaTeX after our own definitions were taken out and the macros expanded —
+ * `\let`, a delimited `\def`, `\newenvironment`, a macro that expands to `\newcommand` … → its name, else ''.
+ * The renderer must never read one: MathJax keeps a definition for the rest of the sidebar session (live row 5), so a
+ * later formula would render although the document does not define it. Refused before either renderer sees it.
+ */
+const MACRO_LEFTOVER_DEFINERS = /\\(newcommand|renewcommand|providecommand|DeclareRobustCommand|DeclareMathOperator|def|gdef|edef|xdef|let|newenvironment|renewenvironment|NewDocumentCommand|RenewDocumentCommand|ProvideDocumentCommand|DeclareDocumentCommand)(?![A-Za-z])/;
+function macroLeftoverDefiner(latex) {
+  const s = String(latex == null ? '' : latex);
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\') continue;
+    const m = MACRO_LEFTOVER_DEFINERS.exec(s.slice(i, i + 24));
+    if (m && m.index === 0) {
+      const d = _mcDefinitionAt_(s, i);
+      if (d && _mcIsLatexSetting_(d)) { i = d.end - 1; continue; }   // N1: a LaTeX setting goes to MathJax, as in v19
+      return '\\' + m[1];
+    }
+    i++;                                    // `\\let` is a line break, then letters
+  }
+  return '';
+}
+
+/**
+ * Package commands the renderer does not have (failure line, re-review): the user is told the package is missing —
+ * never to \newcommand a command their paper takes from a package. \bm and \ce are drawn since R251h (user decision
+ * 2026-11-17): MathJax boldsymbol / mhchem, temml \bm / contrib mhchem; \mathbbm, \mathds since R251i (MACRO_BUILTIN_SRC).
+ * \pu is refused with its own line (renderLatexOf): LaTeX's mhchem has none, the Export could not compile it (review 5).
+ * Diagrams stay here until v21: \xymatrix / \ar (xy), \arrow (tikz-cd).
+ */
+const MACRO_PACKAGE_CMDS = { SI: 'siunitx', si: 'siunitx', num: 'siunitx', ang: 'siunitx', unit: 'siunitx', qty: 'siunitx',
+  SIrange: 'siunitx', numrange: 'siunitx', slashed: 'slashed',
+  xymatrix: 'xy', ar: 'xy', arrow: 'tikz-cd', ytableau: 'ytableau', tikz: 'tikz', includegraphics: 'graphicx' };
+
+/**
+ * R251i (user decision 2026-11-17, corpus harvest top 30): package commands neither renderer has, or only one of them —
+ * written as plain LaTeX both draw the same way (MathJax the PNG, temml the preview). Under the user's own definitions,
+ * whatever definer they use (renderLatexOf puts these first; macroTable: later ones win, and a \providecommand of a
+ * built-in name still defines it — isBuiltin).
+ * \mathscr and the mathtools colon family (\coloneqq, \eqqcolon, \Coloneqq, \coloneq, \dblcolon, \colonapprox …) need
+ * nothing: both renderers draw them.
+ * review 5: \abs \norm \ket \bra take a star and a size as physics / \DeclarePairedDelimiter do — `\abs{x}` grows with
+ * x, `\abs*{x}` does not, `\abs[\big]{x}` is \big. Export writes these same four definitions into the preamble
+ * (macroBuiltinExportLines), so the .tex draws what the PNG shows. \mathbbm, \mathds, \llbracket: Export loads bbm,
+ * dsfont, stmaryrd (EXPORT_CMD_PKGS); \qedhere: Export drops it from math (no proof environment there).
+ * ⟦ ⟧ as characters are text (system font) in MathJax's SVG — built from brackets; after \left, \bigl … see
+ * MACRO_BUILTIN_SIZED.
+ */
+const _MC_PAIR_ = function (name, open, close) {
+  return '\\NewDocumentCommand{\\' + name + '}{s o m}{\\IfBooleanTF{#1}{' + open + ' #3' + close + '}' +
+    '{\\IfNoValueTF{#2}{\\left' + open + ' #3\\right' + close + '}{\\mathopen{#2' + open + '}#3\\mathclose{#2' + close + '}}}}';
+};
+const MACRO_BUILTIN_SRC =
+  _MC_PAIR_('abs', '\\lvert', '\\rvert') + _MC_PAIR_('norm', '\\lVert', '\\rVert') +
+  _MC_PAIR_('ket', '\\lvert', '\\rangle') + _MC_PAIR_('bra', '\\langle', '\\rvert') +
+  '\\newcommand{\\mathbbm}[1]{\\mathbb{#1}}\\newcommand{\\mathds}[1]{\\mathbb{#1}}' +
+  '\\newcommand{\\llbracket}{\\mathopen{[\\mkern-3.2mu[}}\\newcommand{\\rrbracket}{\\mathclose{]\\mkern-3.2mu]}}' +
+  '\\newcommand{\\qedhere}{}';
+/** The built-ins Export writes into the preamble itself (the rest come from packages). */
+const MACRO_BUILTIN_EXPORT = { abs: 1, norm: 1, ket: 1, bra: 1 };
+/**
+ * review 5: `\left\llbracket`, `\bigl\rrbracket` — a size command takes one delimiter, never \mathopen{…}: the bracket
+ * is drawn twice, each with the size (`\left[\mkern-3.2mu\left[` … `\right]\mkern-3.2mu\right]`, balanced in pairs).
+ */
+const MACRO_BUILTIN_SIZED = { llbracket: '[', rrbracket: ']' };
+const MACRO_SIZERS = /^\\(left|right|middle|big|Big|bigg|Bigg|bigl|Bigl|biggl|Biggl|bigr|Bigr|biggr|Biggr|bigm|Bigm|biggm|Biggm)$/;
+let _mcBuiltinDefs_ = null;
+/** The definitions of MACRO_BUILTIN_SRC (read once), each marked isBuiltin. */
+function macroBuiltinDefs() {
+  if (!_mcBuiltinDefs_) {
+    _mcBuiltinDefs_ = macroFindDefinitions(MACRO_BUILTIN_SRC);
+    _mcBuiltinDefs_.forEach(function (d) { d.isBuiltin = true; });
+  }
+  return _mcBuiltinDefs_;
+}
+/** Export: the preamble lines for the built-ins a document uses (names: { abs: true … }), as the sidebar draws them. */
+function macroBuiltinExportLines(names) {
+  return macroBuiltinDefs().filter(function (d) {
+    return MACRO_BUILTIN_EXPORT[d.name] && names && Object.prototype.hasOwnProperty.call(names, d.name);
+  }).map(function (d) { return '\\DeclareDocumentCommand{\\' + d.name + '}{' + d.specRaw + '}{' + d.body + '}'; });
+}
+
+/** "Undefined control sequence \NF" (MathJax) / "…: \NF" (temml) → `\NF`, else ''. */
+function macroUndefinedName(message) {
+  const m = /Undefined control sequence:?\s*(\\(?:[A-Za-z]+|[^A-Za-z\s]))/.exec(String(message || ''));
+  return m ? m[1] : '';
+}
+// MACRO_CORE_END
+/** R251: the user's macros — the definitions written in this document (loadDocMacros). null = none. */
+let userMacroTable = null;
+/** R251g: `\NH` → why its definition in the document could not be read ("closing brace missing"). null = none. */
+let userBrokenDefs = null;
+/**
+ * What the renderers get (MathJax PNG, temml previews): the user's macros expanded, then renderSafeLatex.
+ * A definition inside the formula itself (`\newcommand{\NF}{…}\NF_x`) is taken out and applied here, never passed on:
+ * MathJax keeps a \newcommand it reads for the rest of the sidebar session, so after one such card a later `$\NF$`
+ * rendered although the document no longer defined it (live check row 5, 11-16) — and its Export would not compile.
+ */
+function renderLatexOf(latex) {
+  const own = macroStripDefinitions(latex);
+  // R251i: the built-in package commands first, so the document's own definitions (later) win
+  const base = macroBuiltinDefs().concat(userMacroTable ? Object.keys(userMacroTable).map((k) => userMacroTable[k]) : []);
+  const table = macroTable(base.concat(own.defs));
+  const expanded = macroExpand(own.defs.length ? own.rest : latex, table);
+  // S-E: a definer we did not read (\let, a delimited \def, \newenvironment, one a macro expands to) never reaches a
+  // renderer — MathJax would keep it for the session. Same refusal for MathJax and temml.
+  const left = macroLeftoverDefiner(expanded);
+  if (left) {
+    // R251g/R251h: a definition LaTeX would not accept either is not "unsupported" — say what is wrong and how to write it
+    const broken = macroFindBrokenDefinitions(latex)[0];
+    if (broken) throw new Error(macroBrokenLine(broken, ''));
+    throw new Error(macroUnsupportedLine(expanded, left));   // R251h: valid LaTeX we do not read — never "broken"
+  }
+  // review 5: \pu is MathJax's (mhchem.js), not LaTeX's mhchem — drawn here, it would not compile in the Export
+  if (/(^|[^\\])(\\\\)*\\pu(?![A-Za-z])/.test(expanded)) {
+    throw new Error('\\pu is not in LaTeX\'s mhchem package - write the unit as text, e.g. 123\\,\\mathrm{kJ/mol}.');
+  }
+  return renderSafeLatex(expanded);
+}
+/**
+ * temml's drawing of an undefined command — `<mtext style="color:#b22222;">\NF</mtext>` — → `\NF`, else ''. The name
+ * must be a command in the LaTeX temml was given: `\textcolor{#b22222}{\text{\textbackslash NF}}` draws the very same
+ * mtext and is no undefined command (review 4 nit).
+ */
+function temmlUndefinedName(html, src) {
+  const re = /<mtext style="color:#b22222;">(\\[A-Za-z]+)<\/mtext>/g;
+  const s = String(src == null ? '' : src);
+  let m;
+  while ((m = re.exec(String(html || '')))) {
+    for (let at = s.indexOf(m[1]); at >= 0; at = s.indexOf(m[1], at + 1)) {
+      if (!/[A-Za-z]/.test(s.charAt(at + m[1].length)) && (at === 0 || s.charAt(at - 1) !== '\\')) return m[1];
+    }
+  }
+  return '';
+}
+/**
+ * R251: an undefined command → one plain line saying how to define it (user decision 2026-11-16: definitions live in the
+ * document — every tab, footnotes, headers, image alts are read), else ''. `then` ends the line ("click Scan Document again" on a card;
+ * none on the Equation tab, whose preview redraws itself). A command a package provides (\SI, \bm, \ce …) is never
+ * offered a \newcommand: the line says the package is not available (v20 re-review, failure line). A name whose
+ * definition in the document is broken gets that instead, with how to write it (R251g/R251h, user decisions 2026-11-17).
+ */
+function undefinedCommandLine(message, then) {
+  const name = macroUndefinedName(message);
+  if (!name) return '';
+  const broken = userBrokenDefs && Object.prototype.hasOwnProperty.call(userBrokenDefs, name) ? userBrokenDefs[name] : null;
+  if (broken) return macroBrokenLine({ name: name.slice(1), reason: broken.reason, fix: broken.fix }, then);
+  const pkg = Object.prototype.hasOwnProperty.call(MACRO_PACKAGE_CMDS, name.slice(1)) ? MACRO_PACKAGE_CMDS[name.slice(1)] : '';
+  if (pkg) return name + ' comes from the ' + pkg + ' package, which LaTeXFlow cannot draw.';
+  return 'Undefined ' + name + ' - add a line like \\newcommand{' + name + '}{...} anywhere in the document' + (then ? ', then ' + then : '') + '.';
+}
+/**
+ * R251m (user live, 8a34babf): a raw renderer error never reaches the user when a user definition causes it. The demo
+ * Doc held `$\newcommand{\NG}\_{x}$` — LaTeX reads \NG = `_` — so the Equation tab's `\NG_x` became `__x` and temml's
+ * "Expected group after '_'" showed. A definition is blamed only when (R251o, final review of 674892af):
+ *   1. the failure is the renderer reading the formula — never MathJax not loading, a timeout, a script crash (`err`);
+ *   2. the formula with the real definitions fails in temml too — `\vect{x}+y` that temml draws is not the definition's
+ *      fault, whatever MathJax said;
+ *   3. it renders with that macro replaced by a plain stand-in that keeps its arguments (`\mathrm{X}{#1}…{#n}`) — a
+ *      typo inside an argument (`\vect{\frac{a}}`) fails the stand-in too and stays the formula's own error.
+ * Then that macro's line, with the definition as written and how to write it (its argument count kept); else ''.
+ * temml judges (synchronous, also for a card MathJax refused). Built-ins (R251i) are never blamed.
+ */
+function definitionBlameLine(latex, then, err) {
+  if (typeof temml === 'undefined' || typeof latex !== 'string' || latex.indexOf('\\') < 0) return '';
+  if (!blameableFailure(err)) return '';
+  const own = macroStripDefinitions(latex);
+  const base = macroBuiltinDefs().concat(userMacroTable ? Object.keys(userMacroTable).map((k) => userMacroTable[k]) : []);
+  const table = macroTable(base.concat(own.defs));
+  const src = own.defs.length ? own.rest : latex;
+  const renders = (t) => {
+    try { temml.renderToString(renderSafeLatex(macroExpand(src, t)), { displayMode: true, throwOnError: true }); return true; }
+    catch (e) { return false; }
+  };
+  if (renders(table)) return '';
+  const used = Object.keys(table).filter((k) => /^[A-Za-z]+$/.test(k) && !table[k].isBuiltin &&
+    new RegExp('(^|[^\\\\])(\\\\\\\\)*\\\\' + k + '(?![A-Za-z])').test(src));
+  for (let u = 0; u < used.length; u++) {
+    const name = used[u], d = table[name];
+    const n = macroArgCount(d);
+    let keep = '';
+    for (let a = 1; a <= n; a++) keep += '{#' + a + '}';
+    const stub = Object.assign({}, d, { body: '\\mathrm{X}' + keep, builtin: undefined, letTarget: undefined, kind: d.kind === 'let' ? 'newcommand' : d.kind });
+    if (!renders(Object.assign({}, table, { [name]: stub }))) continue;
+    const here = own.defs.some((x) => x.name === name) ? 'in this formula' : 'in the document';
+    const written = String(d.src || '').replace(/\s+/g, ' ');
+    return 'The definition of \\' + name + ' ' + here + ' (' + (written.length > 60 ? written.slice(0, 57) + '...' : written) +
+           ') does not work here - write it as ' + definitionSuggestion(name, d) + (then ? ', then ' + then : '') + '.';
+  }
+  return '';
+}
+/** R251o: the number of arguments a use of `d` takes (delimited \def: its parameters; xparse: every item; else nargs). */
+function macroArgCount(d) {
+  if (d.params && d.params.params) return d.params.params.length;
+  if (d.spec) return d.spec.length;
+  return d.nargs || 0;
+}
+/** R251o: how to write the definition — the same name and argument count, the body left to the user. */
+function definitionSuggestion(name, d) {
+  if (d.spec) return '\\NewDocumentCommand{\\' + name + '}{' + (d.specRaw || '') + '}{...}';
+  const n = macroArgCount(d);
+  const opt = !d.params && n > 0 && d.opt != null ? '[' + d.opt + ']' : '';
+  return '\\newcommand{\\' + name + '}' + (n ? '[' + n + ']' : '') + opt + '{...}';
+}
+/**
+ * R251o: is `err` the renderer reading the formula? MathJax not loading, a time-out, a retry, no SVG, a permission
+ * message or a script crash (TypeError …) is no definition's fault → false. No error given (temml paths) → true.
+ */
+function blameableFailure(err) {
+  if (err == null) return true;
+  if (/^(TypeError|ReferenceError|RangeError|InternalError)$/.test(err && err.name)) return false;   // by name: any realm
+  const m = String(err && err.message != null ? err.message : err);
+  if (/MathJax could not be loaded|MathJax retry|SVG generation failed|time(d)?[ -]?out/i.test(m)) return false;
+  if (typeof permissionHint === 'function' && permissionHint(m)) return false;
+  return true;
+}
+
+// R294b: the add-on's render-only repairs (gdla-r291 0e3d54f1 src/Sidebar.html RENDER_SAFE block), copied as is —
+// keep the two identical (tests/web/run.js holds the add-on's repair / keep cases; once the add-on is on main, compare the text).
+/**
  * The LaTeX MathJax renders — only that. The card, the alt title, the document text and Revert keep the
  * LaTeX as written (R161, October error report):
  *   - `%` with no backslash before it → `\%`. TeX reads it as a comment to the end of the line, so
@@ -3354,11 +4625,46 @@ function hasRenderError(svgEl) {
  *   - a `$` left inside the equation is a literal dollar — Scan now keeps `$\boxed{X=\text{R$ 1.000}}$` whole
  *     (Code.gs _inlineDollarAt_): outside a text group → `\$`; inside `\text{…}` only an unpaired one, so
  *     `\text{if $x>0$}` stays math in text ("Math not terminated in text box").
- * A `\` always pairs with the next character, so `\%` and `\\%` (line break, then percent) stay right.
+ *   - R291b (the November logs): `\left{` / `\right}` → `\left\{` / `\right\}` (the brace's backslash was lost on paste)
+ *     when its `\left` / `\right` partner is a brace too (R293d, renderBraceDelims);
+ *     `\=` `\~` `\.` before `{` or a letter, outside a text group → `\bar` `\tilde` `\dot` (text accents MathJax rejects
+ *     in math: "Undefined control sequence \=").
+ * A `\` always pairs with the next character, so `\%` and `\\%` (line break, then percent) stay right, `\,` `\;` `\!`
+ * are never an accent, and `\left.` is `\left` + `.`.
  */
-const RENDER_TEXT_CMDS = { text: 1, textrm: 1, textit: 1, textbf: 1, textsf: 1, texttt: 1, textup: 1, textnormal: 1, mbox: 1, hbox: 1 };
+const RENDER_MATH_ACCENTS = { '=': '\\bar', '~': '\\tilde', '.': '\\dot' };
+const RENDER_TEXT_CMDS = { text: 1, textrm: 1, textit: 1, textbf: 1, textsf: 1, texttt: 1, textup: 1, textnormal: 1, textsl: 1, textsc: 1, textmd: 1, emph: 1, mbox: 1, hbox: 1 };
+/**
+ * R293d (review N3): the positions of a bare `{` / `}` right after `\left` / `\right` that may become `\{` / `\}` — only
+ * when its partner (`\left` … `\right`, nested) is a brace too (`\left{ … \right}`, `\left\{ … \right}`). `\left( x \right}`
+ * is left as written: the repair would draw a shape the document does not have. R293e (re-review R4): the null delimiter
+ * `.` is a valid partner (`\left{ \begin{array}…\end{array} \right.`, the usual piecewise shape) — it draws nothing, so no
+ * shape is guessed. R5: spaces after `\left` / `\right` are skipped the same way here and in the repair.
+ * @returns {Object} word end (index after `left` / `right`) → index of the brace to escape
+ */
+function renderBraceDelims(s) {
+  const stack = [], ok = {};
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\') continue;
+    const w = /^[A-Za-z]+/.exec(s.slice(i + 1, i + 41));
+    if (!w) { i++; continue; }
+    i += w[0].length;
+    if (w[0] !== 'left' && w[0] !== 'right') continue;
+    let k = i + 1;
+    while (k < s.length && /\s/.test(s[k])) k++;
+    const bare = s[k] === '{' || s[k] === '}';
+    const t = { end: i + 1, at: k, bare: bare, brace: bare || (s[k] === '\\' && (s[k + 1] === '{' || s[k + 1] === '}')), dot: s[k] === '.' };
+    if (w[0] === 'left') stack.push(t);
+    else {
+      const p = stack.pop();
+      if (p && (p.brace || t.brace) && (p.brace || p.dot) && (t.brace || t.dot)) [p, t].forEach((x) => { if (x.bare) ok[x.end] = x.at; });
+    }
+  }
+  return ok;
+}
 function renderSafeLatex(latex) {
   const s = String(latex == null ? '' : latex);
+  const braceOk = s.indexOf('\\left') >= 0 ? renderBraceDelims(s) : {};
   let out = '';
   let depth = 0;
   const textDepths = [];          // brace depth at which each open text group (\text{…}) started
@@ -3381,7 +4687,16 @@ function renderSafeLatex(latex) {
     const c = s[i];
     if (c === '\\') {
       const w = /^[A-Za-z]+/.exec(s.slice(i + 1, i + 41));
-      if (w) { out += '\\' + w[0]; i += w[0].length; textNext = RENDER_TEXT_CMDS[w[0]] === 1; continue; }
+      if (w) {
+        out += '\\' + w[0]; i += w[0].length; textNext = RENDER_TEXT_CMDS[w[0]] === 1;
+        // R291b: `\left{` / `\right}` — the `\{` lost its backslash (markdown escapes, R290 §1); a bare brace is never a delimiter
+        const at = (w[0] === 'left' || w[0] === 'right') && !inText() ? braceOk[i + 1] : undefined;
+        if (at !== undefined) { out += s.slice(i + 1, at) + '\\' + s[at]; i = at; }
+        continue;
+      }
+      // R291b: a text-mode accent in math (`\={P}`, `\~{s}` — a Word-style export, R290 5c) → its math accent
+      const acc = RENDER_MATH_ACCENTS[s[i + 1]];
+      if (acc && !inText() && /^[{A-Za-z]/.test(s[i + 2] || '')) { out += acc + (s[i + 2] === '{' ? '' : ' '); i++; textNext = false; continue; }
       out += c + (i + 1 < s.length ? s[i + 1] : ''); i++; textNext = false; continue;
     }
     if (c === '{') { depth++; if (textNext) textDepths.push(depth); textNext = false; out += c; continue; }
@@ -3406,16 +4721,28 @@ function renderSafeLatex(latex) {
  * document text itself had lost a `[ ]`, `*` or `\` on the way in (pasted answers), so no Scan change can repair it.
  */
 // web: the last sentence differs — the web has Edit LaTeX on the card, no Re-scan button
-const CUT_OFF_HINT = 'This equation looks cut off in the document text (a [ ], * or \\ may be missing). Fix it with Edit LaTeX.';
+const CUT_OFF_HINT = 'This equation is missing a [ ], * or \\ in the document text. Fix it with Edit LaTeX.';
+/**
+ * R292 (= add-on R291 e9da79e1): the lost character is as often in the middle — `\left\frac{…}{…}\right_{0}^{1}`,
+ * `\left{ … \right}` (a markdown-escaped `\{`), `(z^)^2 p^(1-p^*)` (a `*` pair taken as emphasis). So also: `\left` /
+ * `\right` followed by something that is not a delimiter, and a `^` / `_` followed by `)`, `^`, `_`, `}`, `,` or the end.
+ * Only on a render failure, and only the message changes — nothing is repaired or guessed.
+ */
+const CUT_OFF_DELIM = String.raw`(?:[()[\]|./<>]|\\[{}|]|\\(?:[a-zA-Z]*(?:vert|Vert|angle|Angle|floor|ceil|brace|Brace|brack|bracket|group|moustache|corner)|lt|gt|lparen|rparen|backslash|[uU]p(?:down)?arrow|[dD]ownarrow)(?![a-zA-Z]))`;   // R293d N1: + \lt \gt \lparen \rparen \lAngle \lBrace
+const CUT_OFF_RES = [
+  /(\\left|\\right|\\sqrt|\\[Bb]igg?[lrm]?|(^|[^\\])[\^_])$/,   // R291: not an escaped `\_` / `\^`
+  new RegExp(String.raw`\\(?:left|right)(?![a-zA-Z])(?!\s*` + CUT_OFF_DELIM + ')'),
+  /(^|[^\\])[\^_]\s*(?:[)^_},]|$)/,
+];
 function cutOffHint(latex) {
   const s = String(latex == null ? '' : latex).replace(/\s+$/, '');
-  return /(\\left|\\right|\\sqrt|\\[Bb]igg?[lrm]?|[\^_])$/.test(s) ? CUT_OFF_HINT : '';
+  return CUT_OFF_RES.some((re) => re.test(s)) ? CUT_OFF_HINT : '';
 }
 
 /* ── LaTeX → PNG base64 (MathJax SVG → canvas) — Sidebar.html 와 동일 ── */
 function latexToPngBase64(latex, isDisplay) {
   return MathJax.startup.promise.then(() => {
-    const wrapper = MathJax.tex2svg(renderSafeLatex(latex), { display: isDisplay });
+    const wrapper = MathJax.tex2svg(renderLatexOf(latex), { display: isDisplay });   // R294: macros expanded, then renderSafeLatex
     const svgEl   = wrapper.querySelector('svg');
     if (!svgEl) throw new Error('SVG generation failed');
     if (hasRenderError(svgEl)) throw new Error('render-error: visual error in SVG output');
