@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<!-- R248 (S5): what this page may load and where it may send. connect-src = LS licence API + GA4 only, so even a bug
-     cannot post a file anywhere else. R249: lemon.js host + frame-src for the LS checkout overlay. script-src hashes = the two inline scripts: dev/page-check.js --write after
+<!-- R248 (S5): what this page may load and where it may send. connect-src = the Polar licence API + GA4 only, so even a bug
+     cannot post a file anywhere else. R252: the Polar checkout embed host + frame-src for its overlay (R282: Polar only, no Lemon Squeezy). script-src hashes = the two inline scripts: dev/page-check.js --write after
      editing them (sync-landing runs --check and refuses a stale hash). The worker is a blob: and inherits this policy. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-1geKQ5EOAYuEL8t11tl3oYKyL1H9GwGF9aRuZ0rJpbk='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-vlTjw2GBr4dPcW4v77P6bVatw3E/TP1P68ebNNpVIds='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LaTeXFlow · LaTeX to Word: Convert a .tex File to an Editable .docx</title>
 <meta name="description" content="Convert a LaTeX (.tex) file to a Word .docx in your browser. Equations become editable Word equations, numbers and cross-references carry over, and a report lists everything that changed." />
@@ -402,6 +402,8 @@
 
       <div class="file-row" id="file-row" hidden></div>
 
+      <!-- R260m (user 11-27): the Overleaf how-to on its own line above the privacy note (was in the drop box). The post is R274 - not live before it is. -->
+      <p class="subnote subnote-help">Overleaf user? <a href="/blog/en/posts/overleaf-project-zip-for-word/">How to download your project as .zip →</a></p>
       <p class="subnote"><i class="ti ti-lock" aria-hidden="true"></i> We never share your files or data externally without your consent.</p>
 
       <details class="options" id="options">
@@ -571,7 +573,7 @@
 </footer>
 
 <!-- Web Worker 본문 — Blob URL 로 띄운다 (배포 파일을 index.html + tex2docx.bundle.js 둘로 유지).
-     파서·엔진·작성기(번들)와 LS 확인은 전부 Worker 안. 메인 스레드는 화면만. -->
+     파서·엔진·작성기(번들)와 키 확인(Polar)은 전부 Worker 안. 메인 스레드는 화면만. -->
 <script type="text/plain" id="worker-src">
 'use strict';
 var api = null;
@@ -622,51 +624,18 @@ self.onmessage = async function (ev) {
   }
 
   if (m.type === 'license') {
-    // R214: the web converter has its own LS product, activation limit 2 (one seat per browser).
-    // The key / instance go ONLY to api.lemonsqueezy.com — never logged, never to GA4.
+    // R214: the web converter has its own product, activation limit 2 (one seat per browser). R282: Polar only.
+    // The key / activation go ONLY to Polar (m.pay.api, = CSP connect-src) — never logged, never to GA4.
     var OPS = { activate: 1, validate: 1, deactivate: 1 };
-    if (!OPS[m.op]) return;
-    if (m.pay && m.pay.provider === 'polar') { await polarLicense(m); return; }   // R252
-    var form = Object.keys(m.params).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(m.params[k]); }).join('&');
-    var call;
-    try {
-      var resp = await fetch('https://api.lemonsqueezy.com/v1/licenses/' + m.op, {
-        method: 'POST',
-        headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: form,
-      });
-      var body = null;
-      try { body = await resp.json(); } catch (e) { body = null; }
-      call = { code: resp.status, body: body };
-    } catch (e) {
-      call = { network: true };
-    }
-    // R248 (B2): the seat an activate created at LS, even when our judgement then refuses it — the page frees it again
-    var made = (m.op === 'activate' && call.body && call.body.activated === true && call.body.instance && call.body.instance.id) ? String(call.body.instance.id) : null;
-    self.postMessage({ type: 'license', id: m.id, judgment: judgeOp(m.op, call), activatedInstance: made });
+    if (!OPS[m.op] || !m.pay) return;
+    await polarLicense(m);
   }
 };
 
-/* Judgement is addon's (LicenseLS-derived, exported by the bundle). Assumed signature (R214):
-   Tex2Docx.license.judge(call, nowSec, op) with op 'activate' | 'validate' → { ok, plan, exp, instanceId } | { ok:false, reason, … }.
-   Deactivate is judged here unless the bundle exports judgeDeactivate(call). */
-function judgeOp(op, call) {
-  var L = api && api.license;
-  if (op === 'deactivate') {
-    if (L && typeof L.judgeDeactivate === 'function') return L.judgeDeactivate(call);
-    if (!call || call.network || call.code === 429 || call.code >= 500 || !call.body) return { ok: false, reason: 'network', transient: true };
-    if (call.body.deactivated === true) return { ok: true };
-    if (/instance/i.test(String(call.body.error || ''))) return { ok: true, gone: true };   // LS no longer has this seat
-    return { ok: false, reason: 'ls_refused' };
-  }
-  if (!L || typeof L.judge !== 'function') return { ok: false, reason: 'no_judge' };
-  return L.judge(call, Math.floor(Date.now() / 1000), op);
-}
-
-/* R252 — Polar license keys (customer-portal endpoints, no token). The page keeps LS's names
-   (license_key / instance_id / instance_name); here they become Polar's key / activation_id / label.
+/* R252 — Polar license keys (customer-portal endpoints, no token). The page's names
+   (license_key / instance_id / instance_name) become Polar's key / activation_id / label here.
    The key goes ONLY to m.pay.api (CSP connect-src) — never logged, never to GA4.
-   Judged here, not in the bundle: Tex2Docx.license.judge reads LS meta (store / variant), which Polar does not have. */
+   Judged here, not in the bundle (the bundle's Tex2Docx.license is the add-on's, not used by this page). */
 var POLAR_PATH = { activate: 'activate', validate: 'validate', deactivate: 'deactivate' };
 var POLAR_BUDGET_MS = 12 * 1000;   // < LICENSE_CALL_MS (20 s) on the page
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -719,7 +688,7 @@ function judgePolar(op, call, nowSec, pay, withActivation) {
   if (op === 'deactivate') {
     if (call.code === 204 || call.code === 200) return { ok: true };
     if (call.code === 404) return { ok: true, gone: true };       // Polar no longer has this activation
-    return { ok: false, reason: 'ls_refused' };
+    return { ok: false, reason: 'refused' };
   }
   if (call.code === 404 || call.code === 403 || call.code === 422) {
     if (/limit/i.test(detail)) return { ok: false, reason: 'limit_reached' };
@@ -727,11 +696,11 @@ function judgePolar(op, call, nowSec, pay, withActivation) {
     if (/no longer active|revoked/i.test(detail)) return { ok: false, reason: 'expired' };
     if (/disabled/i.test(detail)) return { ok: false, reason: 'disabled' };
     if (/activation/i.test(detail) || (withActivation && call.code === 404 && op === 'validate')) return { ok: false, reason: 'instance_gone' };
-    return { ok: false, reason: call.code === 403 ? 'ls_refused' : 'bad_key' };
+    return { ok: false, reason: call.code === 403 ? 'refused' : 'bad_key' };
   }
-  if (call.code !== 200 || !call.body) return { ok: false, reason: 'ls_refused' };
+  if (call.code !== 200 || !call.body) return { ok: false, reason: 'refused' };
   var lk = op === 'activate' ? call.body.license_key : call.body;
-  if (!lk) return { ok: false, reason: 'ls_refused' };
+  if (!lk) return { ok: false, reason: 'refused' };
   if (lk.organization_id && lk.organization_id !== pay.orgId) return { ok: false, reason: 'foreign_key' };
   var plan = pay.benefits[lk.benefit_id];
   if (!plan) return { ok: false, reason: 'unknown_plan', benefit: String(lk.benefit_id || '') };
@@ -754,26 +723,11 @@ function judgePolar(op, call, nowSec, pay, withActivation) {
 //   The report stays free and complete. Free path = convert with { preview: { pages } } (the engine
 //   cuts at a block boundary and adds an end box); a valid key = convert without it (full file).
 const FREE_PREVIEW_PAGES = 3;
-// R214 (user decisions 2026-11-04): a SEPARATE web product — 7-day pass $6.99 · monthly $12.99 (R254, 11-18: monthly → $19.99), LS keys with
-//   activation limit 2 (one seat per browser). Add-on keys do not unlock the converter (judge → addon_key).
-//   Store / product / variant IDs live in the bundle's license cfg (addon).
-// R248 (B1): the two product checkouts. TODO(user, by 11-24): paste the LS checkout URLs
-// (https://teolemma.lemonsqueezy.com/buy/<id>) when the products exist — until then the link is the store page.
-// dev/page-check.js --release fails while either is empty or not on LS_CHECKOUT_ORIGIN (= the CSP frame-src).
-const CHECKOUT_URLS = {
-  web_pass7:   '',   // LaTeXFlow .tex to Word — 7-day pass $6.99
-  web_monthly: '',   // LaTeXFlow .tex to Word — Monthly $19.99
-};
-const LICENSE_STORE_URL = 'https://teolemma.lemonsqueezy.com/';
-// R249 (user decision 11-13): the passes are bought on this page — lemon.js opens LS's checkout in an overlay
-// (LS stays the merchant). lemon.js is loaded only when the unlock card shows, never before.
-const LS_CHECKOUT_ORIGIN = 'https://teolemma.lemonsqueezy.com';
-const LEMON_JS_URL = 'https://assets.lemonsqueezy.com/lemon.js';
-
-// R252: LS stops processing payments on 2027-03-31 → Polar (merchant of record). ONE switch picks the provider;
-// the LS path above stays as it was. dev/page-check.js --write writes the CSP hosts for the provider chosen here,
-// and --release refuses sandbox. Everything here is public (no token: only Polar's customer-portal endpoints).
-const PAY_PROVIDER = 'polar';      // 'polar' | 'lemonsqueezy'
+// R214 (user decisions 2026-11-04): a SEPARATE web product — 7-day pass $6.99 · monthly $19.99 (R254, 11-18), keys with
+//   activation limit 2 (one seat per browser). Add-on keys do not unlock the converter (another org → foreign_key / bad_key).
+// R252: Polar is the merchant of record. R282 (user rule, 11-30): the converter never goes back to Lemon Squeezy
+//   (LS closes 2027-03-31) — the LS path is removed, Polar is the only provider. dev/page-check.js --write writes the
+//   CSP hosts for POLAR_ENV, and --release refuses sandbox. Everything here is public (no token: only Polar's customer-portal endpoints).
 const POLAR_ENV    = 'production'; // 'sandbox' | 'production' — R261 Phase B: production checkouts filled (= sales on)
 const POLAR_CONFIG = {
   sandbox: {                       // test only — its Monthly product is still $12.99 (R254: production Monthly = $19.99)
@@ -810,11 +764,9 @@ const POLAR_EMAIL_BUTTON = 'Access purchase';
 // @polar-sh/checkout embed, pinned + SRI (sha384 of the npm tarball's dist/embed.global.js = jsdelivr's bytes)
 const POLAR_EMBED_URL = 'https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js';
 const POLAR_EMBED_SRI = 'sha384-e96p3bMSNUJbavzl83jvbh/LCSQfSkbXCpnzovVeJvZR7Cs9PJEEIlJnmC3khotO';
-const PAY_NAME = PAY_PROVIDER === 'polar' ? 'Polar' : 'Lemon Squeezy';
-// what the worker needs for a key call (the LS path ignores it: its judgement is the bundle's)
-const PAY_WORKER = PAY_PROVIDER === 'polar'
-  ? { provider: 'polar', api: POLAR.api, orgId: POLAR.orgId, benefits: POLAR.benefits }
-  : { provider: 'lemonsqueezy' };
+const PAY_NAME = 'Polar';
+// what the worker needs for a key call
+const PAY_WORKER = { provider: 'polar', api: POLAR.api, orgId: POLAR.orgId, benefits: POLAR.benefits };
 const SUPPORT_URL = 'https://mathsystem.dev/latexflow/support/';
 const SUPPORT_EMAIL = 'support@mathsystem.dev';
 // Hard ceiling regardless of license = the bundle's too_large limit (r210_api.md v1: main file > 8 MB).
@@ -830,13 +782,13 @@ const ARCHIVE_EXTS = { zip: 1, tar: 1, gz: 1, tgz: 1 };
 // R260: PNG / JPG figures are placed in the .docx — loose image files next to the .tex (or in a folder) go to the engine too
 const IMAGE_EXTS   = { png: '.png', jpg: '.jpg', jpeg: '.jpg' };
 // Web plan table — separate from the add-on LFX_PLANS (plan §5-3: do not touch the add-on rows).
-const WEB_PLANS = {                                         // ids = Tex2Docx.license.cfg.plans (addon, R214)
+const WEB_PLANS = {                                         // ids = POLAR_CONFIG.*.benefits values
   web_pass7:   { label: '7-day pass', kind: 'pass' },
   web_monthly: { label: 'Monthly subscription', kind: 'sub' },
 };
-// { k, iid, plan, exp, okAt, st } — R252: one entry per provider (+ Polar env), so an LS seat id is never sent to Polar
-const LICENSE_CACHE_KEY = PAY_PROVIDER === 'polar' ? 'latexflow_tex2docx_license_polar_' + POLAR_ENV : 'latexflow_tex2docx_license';
-const INSTANCE_KEY      = 'latexflow_tex2docx_instance';   // random per-browser instance name (LS instance_name)
+// { k, iid, plan, exp, okAt, st } — R252: one entry per Polar env (R282: same key value as before)
+const LICENSE_CACHE_KEY = 'latexflow_tex2docx_license_polar_' + POLAR_ENV;
+const INSTANCE_KEY      = 'latexflow_tex2docx_instance';   // random per-browser instance name (= Polar activation label)
 const LICENSE_CACHE_MS  = 24 * 3600 * 1000;                // validate once per 24 h, never past the key's end date
 
 const params = new URLSearchParams(location.search);
@@ -1102,7 +1054,7 @@ $('btn-convert').addEventListener('click', convert);
    are transferred), so the full run after an unlock does not need the user to drop the file again. */
 async function runConvert(preview, onProgress) {
   await startWorker();
-  // R229: the full file only after LS says yes in this tab — never from localStorage alone (fail closed)
+  // R229: the full file only after Polar says yes in this tab — never from localStorage alone (fail closed)
   if (!preview && !(await verifyLicense())) preview = true;
   const picked = state.files.slice();
   const bufs = await Promise.all(picked.map((f) => f.arrayBuffer()));
@@ -1349,7 +1301,7 @@ function setDocxUrl(r) {
   state.docxUrl = URL.createObjectURL(new Blob([r.docx], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }));
 }
 const passEnded = (L) => L.exp != null && L.exp * 1000 <= Date.now();
-/* Licensed = LS answered ok in this tab (verifiedAt is never read from storage) and the pass has not ended since. */
+/* Licensed = Polar answered ok in this tab (verifiedAt is never read from storage) and the pass has not ended since. */
 function isLicensed() { const L = state.license; return !!(L && L.ok && L.verifiedAt && !passEnded(L)); }
 /* Display only (chip on the upload screen): may come from the 24 h localStorage cache. */
 function showsLicensed() { const L = state.license; return !!(L && L.ok && !passEnded(L)); }
@@ -1397,7 +1349,7 @@ function renderDownload() {
   }
 
   // R254 quiet phase (and readiness R.1): Polar with no checkout = no sales on the page. Free preview only —
-  // no key box (no production org to check a key against yet) and no store link (the LS store sells the add-on).
+  // no key box (no production org to check a key against yet) and no store link.
   if (salesOff()) return;
 
   const lock = el('div', 'unlock');
@@ -1420,20 +1372,10 @@ function renderDownload() {
   lock.append(keyRow);
   const msg = el('div', 'key-msg'); msg.id = 'key-msg'; msg.setAttribute('role', 'status');
   lock.append(msg);
-  // one button per product once its checkout exists (R249: LS overlay on this page), else the store page (R248 B1)
-  const co = checkoutUrls();
+  // one button per product (Polar overlay on this page). No checkout = salesOff() returned above.
   const getRow = el('div', 'get-row');
-  if (co) {
-    getRow.append(...buyLinks(co, 'house-cta'));   // R254: filled buttons
-    loadCheckout();                                    // ready before the first click (an async open would be popup-blocked)
-  } else {
-    const get = el('a', 'get-license');
-    get.href = LICENSE_STORE_URL; get.target = '_blank'; get.rel = 'noopener';
-    get.append(document.createTextNode('Get a converter pass '));
-    const i = el('i', 'ti ti-arrow-up-right'); i.setAttribute('aria-hidden', 'true'); get.append(i);
-    get.addEventListener('click', () => track('tex2docx_license_click'));
-    getRow.append(get);
-  }
+  getRow.append(...buyLinks(checkoutUrls(), 'house-cta'));   // R254: filled buttons
+  loadPolar();                                                 // ready before the first click (an async open would be popup-blocked)
   lock.append(getRow);
   card.append(lock);
 
@@ -1449,36 +1391,30 @@ function renderDownload() {
 }
 
 /* ============================================================
- * R249 — LS checkout overlay (lemon.js). lemon.js only frames the checkout URL and reads that frame's
- * postMessage events; it fetches nothing itself. The CSP lets it come from LEMON_JS_URL's host and frame
- * LS_CHECKOUT_ORIGIN only. Nothing about the file goes into the checkout URL.
+ * Checkout overlay = the Polar embed (R252). Nothing about the file goes into the checkout URL.
  * ========================================================== */
-// localhost only: ?checkout_test=<LS checkout URL> fills both slots, to try the overlay before the real URLs exist
+// localhost only: ?checkout_test=<checkout URL> fills both slots, to try the overlay with another checkout link
 const CHECKOUT_TEST = IS_LOCAL ? params.get('checkout_test') : null;
 function checkoutUrls() {
   if (CHECKOUT_TEST) return { web_pass7: CHECKOUT_TEST, web_monthly: CHECKOUT_TEST };
-  const urls = PAY_PROVIDER === 'polar' ? POLAR.checkouts : CHECKOUT_URLS;
+  const urls = POLAR.checkouts;
   return urls.web_pass7 && urls.web_monthly ? urls : null;
 }
-const salesOff = () => PAY_PROVIDER === 'polar' && !checkoutUrls();
-// one link per product (R249 overlay)
+const salesOff = () => !checkoutUrls();
+// one link per product (Polar overlay)
 function buyLinks(co, cls) {
   return [[co.web_pass7, 'Buy a 7-day pass ($6.99)'], [co.web_monthly, 'Buy the monthly pass ($19.99)']].map(([href, label]) => {
-    // a plain link to the checkout page is the fallback: lemon.js not loaded (yet / blocked) → LS checkout in a new tab
-    // no "lemonsqueezy-button" class: createLemonSqueezy() would bind its own click too and open the overlay twice
+    // a plain link to the checkout page is the fallback: embed not loaded (yet / blocked) → checkout in a new tab
     const buy = el('a', cls, label);
     buy.href = href; buy.target = '_blank'; buy.rel = 'noopener';
     buy.addEventListener('click', (e) => {
       track('tex2docx_license_click');                  // R214: license events carry no params
-      if (checkoutReady()) { e.preventDefault(); openCheckout(href); }
+      if (polarReady()) { e.preventDefault(); openCheckout(href); }
     });
     return buy;
   });
 }
-const checkoutReady = () => PAY_PROVIDER === 'polar' ? polarReady() : lemonReady();
-const loadCheckout  = () => PAY_PROVIDER === 'polar' ? loadPolar() : loadLemon();
 function openCheckout(href) {
-  if (PAY_PROVIDER !== 'polar') { window.LemonSqueezy.Url.Open(href); return; }   // Url.Open adds embed=1
   // create() puts the iframe in synchronously (adds embed=true + embed_origin); the promise waits for "loaded"
   window.Polar.EmbedCheckout.create(href, { theme: 'light' }).then((co) => {
     let done = false;
@@ -1559,50 +1495,11 @@ function loadPolar() {
   polarLoading.catch(() => { polarLoading = null; });   // the buttons stay plain links to the checkout page
   return polarLoading;
 }
-const lemonReady = () => !!(window.LemonSqueezy && window.LemonSqueezy.Url && typeof window.LemonSqueezy.Url.Open === 'function');
-let lemonLoading = null;
-function loadLemon() {
-  if (lemonLoading) return lemonLoading;
-  lemonLoading = new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = LEMON_JS_URL;
-    s.async = true;
-    s.onload = () => {
-      // lemon.js sets itself up on window "load", which has long passed — start it by hand
-      if (typeof window.createLemonSqueezy === 'function') window.createLemonSqueezy();
-      if (!lemonReady()) { reject(new Error('lemon.js')); return; }
-      window.LemonSqueezy.Setup({ eventHandler: onLemonEvent });
-      resolve();
-    };
-    s.onerror = () => reject(new Error('lemon.js'));
-    document.head.appendChild(s);
-  });
-  lemonLoading.catch(() => { lemonLoading = null; });   // the buttons stay plain links to the checkout page
-  return lemonLoading;
-}
-/* Checkout.Success: LS shows its own receipt in the overlay; this page only points at the key box.
-   The key is prefilled only if the event carries one (LS sends it by email in any case). Nothing is stored. */
-function onLemonEvent(ev) {
-  if (!ev || ev.event !== 'Checkout.Success') return;
-  onCheckoutSuccess(findLicenseKey(ev.data));
-}
 function onCheckoutSuccess(key) {
   state.purchased = { key: key };
   track('tex2docx_checkout_success');
   const input = $('key-input'), msg = $('key-msg');
   if (input && msg) showPurchased(msg, input);
-}
-function findLicenseKey(data) {
-  let found = null;
-  (function walk(o, inLicense, depth) {
-    if (found || !o || typeof o !== 'object' || depth > 8) return;
-    Object.keys(o).forEach((k) => {
-      const v = o[k], lic = inLicense || /licen[sc]e/i.test(k);
-      if (!found && typeof v === 'string' && (k === 'license_key' || (lic && k === 'key')) && /^[A-Za-z0-9-]{16,64}$/.test(v)) found = v;
-      else walk(v, lic, depth + 1);
-    });
-  })(data, false, 0);
-  return found;
 }
 function showPurchased(msg, input) {
   const k = state.purchased && state.purchased.key;
@@ -1610,7 +1507,7 @@ function showPurchased(msg, input) {
   msg.className = 'key-msg';
   msg.textContent = '';
   if (k) msg.textContent = 'Payment received. Your license key is filled in.';
-  else if (PAY_PROVIDER === 'polar') {
+  else {
     // R252b (user checked a sandbox email): Polar's email has no key, only a button to the customer portal, where the
     // key is copied — say that plainly, with the button's own label; the portal link stays small after the sentence
     msg.append(document.createTextNode('Open your Polar email and click ‘' + POLAR_EMAIL_BUTTON + '’ to get your key.'));
@@ -1618,7 +1515,7 @@ function showPurchased(msg, input) {
       const a = el('a', 'portal-link', 'Customer portal'); a.href = POLAR.portal; a.target = '_blank'; a.rel = 'noopener';
       msg.append(document.createTextNode(' '), a);
     }
-  } else msg.textContent = 'Payment received. Your license key is in the receipt email from Lemon Squeezy; paste it here to unlock the full document.';
+  }
   input.focus();
 }
 
@@ -1829,28 +1726,25 @@ async function restoreScreen() {
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';   // restoreScreen puts the scroll back itself
 
 /* ============================================================
- * 라이선스 (R214) — 웹 전용 상품, LS 활성화 한도 2 (브라우저당 1자리).
+ * 라이선스 (R214) — 웹 전용 상품, Polar 활성화 한도 2 (브라우저당 1자리). R282: LS 경로 삭제, Polar 만.
  *   첫 입력: activate(license_key, instance_name) → instance_id 저장
  *   이후: 24시간에 한 번 validate(license_key, instance_id). 만료·해지·비활성 → 다시 잠김
  *   "Deactivate on this browser": deactivate(license_key, instance_id) + 로컬 상태 삭제
- *   판정(상점·상품·변형·패스 종료일·구독 상태·테스트 키)은 번들의 Tex2Docx.license (addon).
- *   키·instance 는 api.lemonsqueezy.com 외 어디에도 보내지 않는다 (GA4 는 이벤트 이름만).
+ *   판정(조직·혜택·패스 종료일·상태)은 Worker 의 judgePolar.
+ *   키·activation 은 Polar API (POLAR.api) 외 어디에도 보내지 않는다 (GA4 는 이벤트 이름만).
  * ========================================================== */
 const REASON_TEXT = {
   bad_key:       'That key was not recognised. Check for a typo.',
   foreign_key:   'This key is not a LaTeXFlow converter pass.',
   unknown_plan:  'This key is not a LaTeXFlow converter pass.',
-  addon_key:     'This is a LaTeXFlow add-on key. The .tex to Word converter needs a converter pass.',
-  test_key:      'This is a test-mode key. Use the key from your purchase email.',
   disabled:      'This key has been disabled. Contact Support if this looks wrong.',
   instance_gone: 'This browser is no longer activated for this key. Enter the key again to activate it here.',
   network:       'Could not reach the license server. Try again in a moment.',
-  ls_refused:    'The license server refused this key.',
-  no_judge:      'License check is not available yet on this page.',
+  refused:       'The license server refused this key.',
 };
 // R248 (B2): refusals from the key-only check that no activation could change — stop before taking a seat.
-// Anything else (e.g. LS says the key has no instance yet) goes on to activate, which gives the final answer.
-const PRECHECK_FINAL = { bad_key: 1, foreign_key: 1, unknown_plan: 1, addon_key: 1, test_key: 1, disabled: 1, expired: 1, network: 1 };
+// Anything else goes on to activate, which gives the final answer.
+const PRECHECK_FINAL = { bad_key: 1, foreign_key: 1, unknown_plan: 1, disabled: 1, expired: 1, network: 1 };
 const fmtDate = (sec) => new Date(sec * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 
 function showKeyMsg(msg, j) {
@@ -1927,7 +1821,7 @@ function instanceName() {
   return n;
 }
 
-async function lsCall(op, params) {
+async function keyCall(op, params) {
   try { await startWorker(); } catch (e) { return { ok: false, reason: 'network', transient: true }; }
   let m;
   try { m = await callWorker({ type: 'license', op, params, pay: PAY_WORKER }, null, null, LICENSE_CALL_MS); }
@@ -1960,29 +1854,29 @@ async function unlock(key, btn, msg) {
   if (old) e = null;
   let j = null;
   if (e && e.iid) {
-    j = await lsCall('validate', { license_key: key, instance_id: e.iid });
+    j = await keyCall('validate', { license_key: key, instance_id: e.iid });
     if (!j.ok && j.reason === 'instance_gone') { entryGen++; clearEntry(); e = null; j = null; }
   }
   if (!j) {
     // R248 (B2): judge the key BEFORE taking a seat — a typo, an add-on key or another product's key must not use
     // one of the buyer's activations. validate with the key alone carries the same store / product / variant meta.
-    const pre = await lsCall('validate', { license_key: key });
+    const pre = await keyCall('validate', { license_key: key });
     if (!pre.ok && PRECHECK_FINAL[pre.reason]) j = pre;
     else if (pre.ok && !WEB_PLANS[pre.plan]) j = { ok: false, reason: 'unknown_plan' };
   }
   let tookSeat = false;
-  if (!j) {                                             // the key is ours (or LS only said "no seat yet") → take the seat
+  if (!j) {                                             // the key is ours (or Polar only said "no seat yet") → take the seat
     // R252 review: if activate's reply is lost (network / timeout) the seat may exist at Polar with no way to find it
     // unauthenticated (no activation list; activate never reuses a label) — it then counts until support or the
     // buyer's customer portal frees it. The worker never retries an activate except on 429 for that reason.
-    j = await lsCall('activate', { license_key: key, instance_name: instanceName() });
+    j = await keyCall('activate', { license_key: key, instance_name: instanceName() });
     tookSeat = j.ok;
     const made = j.activatedInstance;                   // kept: the refusals below replace j
-    if (j.ok && !j.instanceId) j = { ok: false, reason: 'ls_refused' };
+    if (j.ok && !j.instanceId) j = { ok: false, reason: 'refused' };
     if (j.ok && !WEB_PLANS[j.plan]) j = { ok: false, reason: 'unknown_plan' };
     if (j.ok && passEnded(j)) j = { ok: false, reason: 'expired', plan: j.plan, exp: j.exp };   // R252: this clock is past the end date
-    // LS created a seat but we refuse it → give it back at once (best effort; the refusal stands either way)
-    if (!j.ok && made) await lsCall('deactivate', { license_key: key, instance_id: made });
+    // Polar created a seat but we refuse it → give it back at once (best effort; the refusal stands either way)
+    if (!j.ok && made) await keyCall('deactivate', { license_key: key, instance_id: made });
   }
   if (j.ok && !WEB_PLANS[j.plan]) j = { ok: false, reason: 'unknown_plan' };
   if (j.ok && passEnded(j)) j = { ok: false, reason: 'expired', plan: j.plan, exp: j.exp };   // R252: this clock is past the end date
@@ -1992,7 +1886,7 @@ async function unlock(key, btn, msg) {
   // the new seat is active → only now free the old key's seat (best effort, but never silently)
   let oldNote = null;
   if (old) {
-    const d = await lsCall('deactivate', { license_key: old.k, instance_id: old.iid });
+    const d = await keyCall('deactivate', { license_key: old.k, instance_id: old.iid });
     if (!d.ok) oldNote = 'Your previous key could not be released from this browser (' + (REASON_TEXT[d.reason] || 'the license server refused') +
       ') It still counts as one of its 2 browsers. Contact Support if you need that seat back.';
   }
@@ -2006,7 +1900,7 @@ async function unlock(key, btn, msg) {
   else if (state.result) renderDownload();
   if (oldNote) alertLine(oldNote, true);
   if (!storageWorks) alertLine(NO_STORAGE_NOTE, false);
-  else if (tookSeat && PAY_PROVIDER === 'polar' && privateWindow === true) alertLine(PRIVATE_NOTE, false);
+  else if (tookSeat && privateWindow === true) alertLine(PRIVATE_NOTE, false);
 }
 
 async function deactivate(btn) {
@@ -2014,7 +1908,7 @@ async function deactivate(btn) {
   if (!e || !e.iid) { entryGen++; clearEntry(); state.license = null; onLicenseChanged(); return; }
   btn.disabled = true;
   btn.textContent = 'Deactivating…';
-  const j = await lsCall('deactivate', { license_key: e.k, instance_id: e.iid });
+  const j = await keyCall('deactivate', { license_key: e.k, instance_id: e.iid });
   if (!j.ok) {
     btn.disabled = false;
     btn.textContent = 'Deactivate on this browser';
@@ -2068,7 +1962,7 @@ function alertLine(text, isError) {
   }
 }
 
-/* R229: the cache is for the display only. A full conversion always asks LS first (verifyLicense),
+/* R229: the cache is for the display only. A full conversion always asks Polar first (verifyLicense),
    and every stored state — ok or ended — is re-validated after 24 h, so a renewed subscription unlocks again. */
 function hasStoredKey() { const e = readEntry(); return !!(e && e.k && e.iid); }
 
@@ -2084,10 +1978,10 @@ function applyValidate(e, j, gen) {
   if (j.ok) {
     writeEntry(Object.assign({}, e, { plan: j.plan, exp: j.exp == null ? null : j.exp, okAt: now, checkedAt: now, st: 'ok' }));
     state.license = { ok: true, plan: j.plan, exp: j.exp == null ? null : j.exp, verifiedAt: now };
-  } else if (j.transient) {                             // LS unreachable: locked for now, the entry stays as it was
+  } else if (j.transient) {                             // Polar unreachable: locked for now, the entry stays as it was
     state.license = passEnded(e) ? { ok: false, reason: 'expired', plan: e.plan, exp: e.exp } : { ok: false, reason: 'network' };
   } else if (j.reason === 'instance_gone') {
-    clearEntry();                                       // deactivated elsewhere (LS dashboard / support)
+    clearEntry();                                       // deactivated elsewhere (Polar portal / support)
     state.license = j;
   } else {
     writeEntry(Object.assign({}, e, { st: j.reason, checkedAt: now, plan: j.plan || e.plan, exp: j.exp !== undefined ? j.exp : e.exp }));
@@ -2109,16 +2003,16 @@ function validateStored(e) {
   return p;
 }
 async function validateStoredOnce(e) {
-  const j = await lsCall('validate', { license_key: e.k, instance_id: e.iid });
-  if (PAY_PROVIDER !== 'polar' || j.ok || j.reason !== 'instance_gone') return j;
-  const k = await lsCall('validate', { license_key: e.k });
+  const j = await keyCall('validate', { license_key: e.k, instance_id: e.iid });
+  if (j.ok || j.reason !== 'instance_gone') return j;
+  const k = await keyCall('validate', { license_key: e.k });
   if (k.ok || k.transient) return j;
   return k.reason === 'bad_key' ? { ok: false, reason: 'expired', plan: e.plan, exp: e.exp } : k;
 }
 
-// an answer from LS this recent (in this tab) is reused. R252 review: Polar the same idea at 60 s — one validate per
+// an answer from Polar this recent (in this tab) is reused. R252 review: 60 s — one validate per
 // full conversion stays far below its 3 unauthenticated req/s, and a revoked key is caught on the next conversion.
-const RECHECK_MS = PAY_PROVIDER === 'polar' ? 60 * 1000 : 10 * 1000;
+const RECHECK_MS = 60 * 1000;
 async function verifyLicense() {
   const L = state.license;
   if (L && L.ok && L.verifiedAt && Date.now() - L.verifiedAt < RECHECK_MS && !passEnded(L)) return true;
