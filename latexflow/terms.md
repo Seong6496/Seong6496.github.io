@@ -5,7 +5,7 @@ permalink: /latexflow/terms/
 description: Terms of Service for the LaTeXFlow Google Docs™ Add-on, Web app and .tex to Word converter.
 ---
 
-*Last updated: 2026-11-17. Purchases made before 2026-11-17 keep the terms that were in force when they were bought.*
+*Last updated: 2026-12-02. Purchases made before 2026-12-02 keep the terms that were in force when they were bought.*
 
 By installing or using **LaTeXFlow** — the **Google Docs™ Add-on** ("the Add-on"), the **Web app** at `mathsystem.dev/latexflow/web/` ("the Web app") or the **.tex to Word converter** at `mathsystem.dev/latexflow/tex-to-docx/` ("the Converter") — you agree to these Terms of Service. Sections marked **(Add-on)** apply only to the Add-on; sections marked **(Web app)** apply only to the Web app; sections marked **(Converter)** apply only to the Converter; unmarked sections apply to all of them.
 
@@ -15,7 +15,7 @@ The Service is provided by Teolemma.
 
 ## 1. Description of Service (Add-on)
 
-The Add-on is a Google Workspace Add-on that converts LaTeX mathematical expressions into image format and inserts them into Google Docs™. Its core features — scanning, converting, inserting and reverting equations — are provided free of charge. Two features, **Export** (Google Docs™ → LaTeX) and **Import** (LaTeX → Google Docs™), are paid features that require a licence key; they are described in Section 1c.
+The Add-on is a Google Workspace Add-on that converts LaTeX mathematical expressions into image format and inserts them into Google Docs™. Its core features — scanning, converting, inserting and reverting equations — are provided free of charge. Two features, **Export** (Google Docs™ → LaTeX) and **Import** (LaTeX → Google Docs™), are paid features that require a licence key for the full output; without one, each runs as a free preview (Section 1c).
 
 ## 1b. Description of Service (Web app)
 
@@ -48,7 +48,7 @@ We refund a purchase only when one of these facts is true and you email **suppor
 - you were charged twice or in error;
 - Export produces no `.tex` file, or Import writes nothing to the document, we reproduce this with the same document or file, and we cannot fix it within 7 days of your report.
 
-We do not refund because of the content of a file or document that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. Export and Import cannot be tried before buying; the [Export & Import page](/latexflow/export/) lists what they carry over and what they do not. Renewal payments of a subscription are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
+We do not refund because of the content of a file or document that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. Without a licence key, a free preview of Export or Import gives the full report and the first 30% of the document or file, so you can check the result on your own document before buying; the [Export & Import page](/latexflow/export/) lists what they carry over and what they do not. Renewal payments of a subscription are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
 
 Lemon Squeezy, as the payment processor, may also refund a purchase within 60 days of purchase at its own discretion. Refunds go back to the original payment method and can take up to 10 days to appear on your statement.
 
