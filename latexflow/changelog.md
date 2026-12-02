@@ -10,6 +10,57 @@ in the [Guide](/latexflow/guide/).
 
 ---
 
+## Version 21
+
+Released 2026-12-02.
+
+### Export and Import
+
+- **Free preview.** Without a license key, Export and Import now run. You get the full report and the first 30% of the result: the start of the .tex file, or the first part of the file written into your document. Each document gets 2 free previews, on up to 3 documents a week, for Export and Import each. Selection export needs a license.
+- **Activate on the spot.** The **License** field now sits at the bottom of the **Export / Import** tab. Activating after a free Export converts the whole document again; after a free Import, **Import the rest** writes the remaining part.
+- When a pass or subscription ends, Export and Import go back to the free preview.
+- If the license server cannot be reached, the tab says so and shows **Try again**.
+
+### Scan
+
+- **Convert All works page by page,** from the top of the document. Each page's equations appear together, and the progress line shows the page, for example "Page 2 of 7".
+- Long documents convert faster: equation images are prepared while you look at the Scan results, and two pages are sent at a time.
+- When Convert All finishes, a link takes you to Export.
+
+---
+
+## Version 20
+
+Released 2026-11-17.
+
+### Your own commands
+
+- **Definitions in the document are used.** Write your \newcommand, \def, \DeclareMathOperator, \let, \NewDocumentCommand or \newenvironment lines anywhere in the document — as plain text or inside $…$ — and Scan, Convert All, the Equation tab and Export use them. There is no separate macro box.
+- A definition LaTeX would not accept gets one line that names your command and shows how to write it.
+
+### Scan
+
+- An equation that can only be drawn as a red error is no longer inserted as an image; it stays as LaTeX text and its card shows the error.
+- More package commands render: \bm, \ce, \mathscr, \coloneqq, \ket, \bra, \mathbbm, \mathds, \llbracket, \abs and \qedhere.
+
+---
+
+## Version 19
+
+Released 2026-11-12.
+
+### License and permissions
+
+- If a Google permission was turned off when you installed the add-on, the panel now says at the top: "LaTeXFlow needs one more Google permission — open it again from the Extensions menu." Before, it could show a wrong "Couldn't reach the license server" message.
+- Activating a key while a permission is missing no longer uses up the key; the same key works once the permission is back.
+- After activation, the License field shows the plan and the end date.
+
+### Scan
+
+- \cosec now renders.
+
+---
+
 ## Version 17
 
 Released 2026-11-02.

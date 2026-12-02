@@ -68,7 +68,7 @@ A. That is the purchase. Lemon Squeezy is the merchant of record for LaTeXFlow, 
 A. We refund when the key was never activated, when you were charged twice or in error, or when Export produces no `.tex` file or Import writes nothing, we reproduce it and cannot fix it within 7 days — not because of the content of a produced file. Email **support@mathsystem.dev** with your order number within 7 days of purchase (7-day pass) or 14 days of the first payment (subscription); the full rule is in the [Terms of Service, section 1c](/latexflow/terms/#addon-refunds).
 
 **Q. How do I activate my key, or move it to another Google account?**
-A. In Google Docs™, open the LaTeXFlow sidebar, paste the key into the **License** field and click **Activate**. One key opens both Export and Import, in every document you open with that Google account. A key — 7-day pass or subscription — is used on one Google account at a time. To move it, click **Deactivate** in the sidebar on the old account; that frees the key, and you can paste and activate it on the new one. The key is personal to you — please do not share it.
+A. In Google Docs™, open the LaTeXFlow sidebar, go to the **Export / Import** tab, paste the key into the **License** field at the bottom, and click **Activate**. One key opens both Export and Import, in every document you open with that Google account. A key — 7-day pass or subscription — is used on one Google account at a time. To move it, click **Deactivate** in the sidebar on the old account; that frees the key, and you can paste and activate it on the new one. The key is personal to you — please do not share it.
 
 ### .tex to Word converter passes (Converter)
 {: #converter-passes}

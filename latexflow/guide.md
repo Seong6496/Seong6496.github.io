@@ -25,7 +25,7 @@ summary of the permissions with checkboxes and a **Continue** button.
 
 **Allow all of the requested permissions.** The add-on needs each of them to show its panel
 and to read and change the document you have open. If you untick one, the panel or the scan
-will fail later with a permission error (see [Troubleshooting](#7-troubleshooting)).
+will fail later with a permission error (see [Troubleshooting](#8-troubleshooting)).
 
 The document permission is limited to the **current document only** — the one the add-on is
 running in. The add-on does not ask for access to your Drive or other files.
@@ -35,8 +35,8 @@ running in. The add-on does not ask for access to your Drive or other files.
 In a document, choose **Extensions → LatexFlow → Open Equation Panel**.
 
 A panel titled **LaTeX → Equation** opens on the right. It has three tabs, **Equation**,
-**Scan** and **Export / Import**, and opens on Equation. Export / Import needs a license key;
-how it works is on the [Export & Import](/latexflow/export/) page.
+**Scan** and **Export / Import**, and opens on Equation. Export / Import runs as a free preview without a key (the first 30%); a license key converts the whole document or file.
+How it works is on the [Export & Import](/latexflow/export/) page.
 
 The first time, a **Data Collection Consent** box covers the panel. It explains what is
 collected if you agree (the LaTeX source and the rendered image, with a pseudonymous ID).
@@ -107,7 +107,40 @@ scan and convert again.
 - `No LaTeX metadata found. This image was not inserted by this addon.` — the image was not
   made by LaTeXFlow, so there is no LaTeX to restore.
 
-## 7. Troubleshooting
+## 7. Export to LaTeX and Import a .tex file (Export / Import tab)
+
+The **Export / Import** tab moves a document between Google Docs™ and LaTeX. What each
+direction carries over, and what it does not, is on the [Export & Import](/latexflow/export/)
+page.
+
+**Export — from Google Docs™ to a `.tex` file**
+
+1. Open the **Export / Import** tab.
+2. Choose **Full document**, or **Selection** and select the part you want in the document.
+3. Click **Convert to LaTeX**. The panel lists what was converted and shows the `.tex`.
+4. Click **Download .tex**, **Copy .tex** or **Open in Overleaf**.
+
+**Import — from a `.tex` file into Google Docs™**
+
+1. In the **Export / Import** tab, click **Choose .tex file** and pick the file.
+2. The panel shows a summary of the file and the document tab it will write into
+   (**Import into:** …). To write into the tab you are on instead, click **Use current tab**.
+3. Click **Import**. Headings, lists, tables and equations are written into the document.
+   Equations arrive as LaTeX text — open the **Scan** tab and use **⚡ Convert All**
+   (section 5) to turn them into images.
+
+**Free preview, without a license key.** Export and Import both run without a key. You get the
+full report and the first 30% of the result: the start of the `.tex` file, or the first part
+of the file written into your document. The buttons then read **Download preview .tex**,
+**Import the first part (free)** and so on. Each document gets 2 free previews, on up to 3
+documents a week, for Export and Import each. **Selection** needs a key.
+
+**License key.** Paste the key into the **License** field at the bottom of the
+**Export / Import** tab and click **Activate**. After a free Export, Export converts the whole
+document again; after a free Import, **Import the rest** writes the remaining part. Buying,
+activation and refunds are on the [Export & Import](/latexflow/export/) page.
+
+## 8. Troubleshooting
 
 ### The document changed since the scan
 
