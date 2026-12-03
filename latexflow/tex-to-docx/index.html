@@ -4,8 +4,8 @@
 <meta charset="UTF-8" />
 <!-- R248 (S5): what this page may load and where it may send. connect-src = the Polar licence API + GA4 only, so even a bug
      cannot post a file anywhere else. R252: the Polar checkout embed host + frame-src for its overlay (R282: Polar only, no Lemon Squeezy). script-src hashes = the two inline scripts: dev/page-check.js --write after
-     editing them (sync-landing runs --check and refuses a stale hash). The worker is a blob: and inherits this policy. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-vlTjw2GBr4dPcW4v77P6bVatw3E/TP1P68ebNNpVIds='; worker-src blob:; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
+     editing them (sync-landing runs --check and refuses a stale hash). The worker is a blob: and inherits this policy. R297b/e: worker-src / font-src 'self' = pdf.js (pdfjs/); connect-src has no 'self' (N2). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-YKl7z+In7IVVn0gO2h+riEqCRQ7ktW7rvsqYmFuBsWs='; worker-src blob: 'self'; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LaTeXFlow · LaTeX to Word: Convert a .tex File to an Editable .docx</title>
 <meta name="description" content="Convert a LaTeX (.tex) file to a Word .docx in your browser. Equations become editable Word equations, numbers and cross-references carry over, and a report lists everything that changed." />
@@ -281,6 +281,8 @@
   .ritem > summary .chev { color: var(--text-hint); font-size: 13px; transition: transform .15s; }
   .ritem[open] > summary .chev { transform: rotate(90deg); }
   .ritem > summary .txt { flex: 1; }
+  /* R297b: a row that names files (long PDF names, no spaces) wraps inside the card at 390 px instead of running out */
+  .ritem .txt { min-width: 0; overflow-wrap: anywhere; }
   .ritem > summary .n { font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 14px; }
   .ritem .lines { padding: 0 14px 12px 36px; font-size: 14px; color: var(--text-muted); font-family: var(--font-mono); line-height: 1.7; overflow-wrap: anywhere; }
 
@@ -397,7 +399,7 @@
         <div class="big">Drop your project <code>.zip</code> here — or a single <code>.tex</code> file</div>
         <div class="small">or click to choose · zip the whole project folder so figures, <code>.bib</code> and <code>\input</code> files come along · <code>.tar.gz</code> works too</div>
       </div>
-      <input type="file" id="file-input" accept=".tex,.ltx,.bib,.bbl,.sty,.cls,.def,.txt,.tikz,.png,.jpg,.jpeg,.zip,.tar,.gz,.tgz" multiple hidden />
+      <input type="file" id="file-input" accept=".tex,.ltx,.bib,.bbl,.sty,.cls,.def,.txt,.tikz,.png,.jpg,.jpeg,.pdf,.zip,.tar,.gz,.tgz" multiple hidden />
       <input type="file" id="bib-input" accept=".bib,.bbl" multiple hidden />
 
       <div class="file-row" id="file-row" hidden></div>
@@ -452,11 +454,15 @@
         <div class="doc" id="progress-doc"></div>
         <ol class="steps-list" id="steps-list">
           <li data-stage="read"><span class="dot"></span><span>Reading</span></li>
+          <!-- R297b: only when the paper has PDF figures (rendered here before the conversion). Copy = placeholder (R297c ID table) -->
+          <li data-stage="figures" id="fig-step" hidden><span class="dot"></span><span>PDF figures <span class="count" id="fig-count"></span></span></li>
           <li data-stage="parse"><span class="dot"></span><span>Parsing</span></li>
           <li data-stage="equations"><span class="dot"></span><span>Equations <span class="count" id="eq-count"></span></span></li>
           <li data-stage="write"><span class="dot"></span><span>Writing</span></li>
         </ol>
         <div class="bar" id="eq-bar" hidden><span></span></div>
+        <!-- R297b: stops the figure renders; the conversion goes on, the figures not drawn yet become placeholders -->
+        <div class="actions" id="fig-skip-row" hidden><button type="button" class="btn-ghost" id="btn-fig-skip"><i class="ti ti-player-skip-forward" aria-hidden="true"></i>Skip the remaining figures</button></div>
       </div>
     </section>
 
@@ -556,7 +562,7 @@
         <li>Multi-file papers: <code>\input</code>, <code>\include</code>, <code>\subfile</code> and <code>\import</code> files are read in place, from the files or the <code>.zip</code> / <code>.tar.gz</code> you drop.</li>
       </ul>
       <h2>What does not, yet</h2>
-      <p>PNG and JPG figures are placed in the Word file; PDF and EPS figures are placeholders for now. TikZ drawings and slides (<code>beamer</code>) are not converted. Every gap is listed in the report and marked inside the document, so nothing goes missing silently.</p>
+      <p>PNG, JPG and PDF figures are placed in the Word file (PDF figures as 200 dpi images); EPS figures are placeholders for now. TikZ drawings and slides (<code>beamer</code>) are not converted. Every gap is listed in the report and marked inside the document, so nothing goes missing silently.</p>
       <h2>Privacy</h2>
       <p>The conversion runs in your browser. We never share your files or data externally without your consent. <span id="privacy-key">If you enter a license key, only the key and a random id for this browser are sent to our payment provider (<span id="pay-name">Polar</span>) to check it.</span> See the <a href="https://mathsystem.dev/latexflow/privacy/">Privacy Policy</a>.</p>
     </section>
@@ -577,6 +583,18 @@
 <script type="text/plain" id="worker-src">
 'use strict';
 var api = null;
+// R297b: what figureTargets unpacked (every PDF of the upload), kept from 'targets' to its 'convert' only.
+// R297e (S4): keyed by the targets request id (the convert names it) - two runs that overlap (an upgrade and a new
+// conversion) never mix files; each new targets call drops all but the newest older entry
+var held = Object.create(null);
+function convertOpts(o) {
+  return {
+    paper: o.paper, liveFields: o.liveFields, bibStyle: o.bibStyle,
+    mainFile: o.mainFile || undefined,                                             // R245: the user's main-file pick
+    preview: o.preview || undefined,                                               // R213: { pages: 3 } on the free path
+    otherFiles: o.otherFiles || undefined,                                         // R260d: names of loose files not read (no bytes)
+  };
+}
 
 self.onmessage = async function (ev) {
   var m = ev.data;
@@ -594,22 +612,55 @@ self.onmessage = async function (ev) {
     return;
   }
 
+  if (m.type === 'targets') {
+    // R297b: the PDF figures the paper includes (same options as convert; the free path lists only those before the cut).
+    // pdf.js cannot render in this worker (R297) - the page renders them on its main thread, then sends 'convert'.
+    Object.keys(held).map(Number).sort(function (a, b) { return a - b; }).slice(0, -1).forEach(function (k) { delete held[k]; });
+    try {
+      if (typeof api.figureTargets !== 'function') { self.postMessage({ type: 'targets', id: m.id, targets: [], kept: false }); return; }
+      var tfiles = m.files.map(function (f) { return { name: f.name, bytes: new Uint8Array(f.buf) }; });
+      var ft = await api.figureTargets(tfiles, convertOpts(m.options));
+      var list = ft.targets || [];
+      // R297e (S1): kept with 0 targets too - the convert then needs no second unpack (kept = the page sends no files)
+      var kept = !!ft.gathered;
+      if (kept) held[m.id] = { gathered: ft.gathered };
+      // one exact-size copy per PDF file, shared by its targets (a view into an unpacked archive would clone all of it)
+      var copies = Object.create(null), moved = [];
+      var out = list.map(function (t) {
+        var c = copies[t.name];
+        if (!c) { c = copies[t.name] = t.bytes.slice(); moved.push(c.buffer); }
+        return { key: t.key, name: t.name, page: t.page, trim: t.trim, viewport: t.viewport, bytes: c };
+      });
+      self.postMessage({ type: 'targets', id: m.id, targets: out, kept: kept }, moved);
+    } catch (e) {
+      delete held[m.id];
+      self.postMessage({ type: 'failed', id: m.id, error: { code: (e && e.code) || 'internal', message: String((e && e.message) || e) } });
+    }
+    return;
+  }
+
   if (m.type === 'convert') {
     // API = .tmp/r210_api.md v1: convert(files, opts) → Promise<Result>, rejects Tex2DocxError { code, message }.
     // The bundle decodes bytes itself (UTF-8, Latin-1 fallback reported) — the worker passes bytes as they are.
     var t0 = Date.now();
     try {
       var files = m.files.map(function (f) { return { name: f.name, bytes: new Uint8Array(f.buf) }; });
+      var opts = convertOpts(m.options);
+      var h = m.held != null ? held[m.held] : null;
+      if (m.held != null) delete held[m.held];
+      // R297b: the page's renders of the PDF figures + the files figureTargets unpacked (no second unpack)
+      if (m.pdfRaster) {
+        opts.pdfRaster = m.pdfRaster;
+        if (!h && !files.length) throw Object.assign(new Error('The figures were lost before the conversion.'), { code: 'internal' });
+        if (h) opts.gathered = h.gathered;
+      }
+      h = null;
+      opts.onProgress = function (p) {
+        self.postMessage({ type: 'progress', id: m.id, stage: p.stage === 'zip' ? 'write' : p.stage, done: p.done, total: p.total });
+      };
       // R245: files may be archives (.zip / .tar.gz / .tgz / .tar / .gz) — the bundle unpacks them here, no network
-      var res = await api.convert(files, {
-        paper: m.options.paper, liveFields: m.options.liveFields, bibStyle: m.options.bibStyle,
-        mainFile: m.options.mainFile || undefined,                                     // R245: the user's main-file pick
-        preview: m.options.preview || undefined,                                       // R213: { pages: 3 } on the free path
-        otherFiles: m.options.otherFiles || undefined,                                 // R260d: names of loose files not read (no bytes)
-        onProgress: function (p) {
-          self.postMessage({ type: 'progress', id: m.id, stage: p.stage === 'zip' ? 'write' : p.stage, done: p.done, total: p.total });
-        },
-      });
+      var res = await api.convert(files, opts);
+      opts = null;                                                                      // R297b: the PDFs and renders go now
       var b = res.docxBytes;
       var docx = b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
       self.postMessage({
@@ -618,6 +669,7 @@ self.onmessage = async function (ev) {
         ms: Date.now() - t0,
       }, [docx]);
     } catch (e) {
+      h = null; opts = null;
       self.postMessage({ type: 'failed', id: m.id, error: { code: (e && e.code) || 'internal', message: String((e && e.message) || e) } });
     }
     return;
@@ -780,7 +832,8 @@ const MAX_FILES         = 5000;
 const TEXT_EXTS    = { tex: '.tex', ltx: '.ltx', bib: '.bib', bbl: '.bbl', sty: '.sty', cls: '.cls', def: '.def', txt: '.txt', tikz: '.tikz' };
 const ARCHIVE_EXTS = { zip: 1, tar: 1, gz: 1, tgz: 1 };
 // R260: PNG / JPG figures are placed in the .docx — loose image files next to the .tex (or in a folder) go to the engine too
-const IMAGE_EXTS   = { png: '.png', jpg: '.jpg', jpeg: '.jpg' };
+// R297b: and loose PDF figures (bytes, 64 MB each like an image) - rendered on this page with pdf.js before the conversion
+const IMAGE_EXTS   = { png: '.png', jpg: '.jpg', jpeg: '.jpg', pdf: '.pdf' };
 // Web plan table — separate from the add-on LFX_PLANS (plan §5-3: do not touch the add-on rows).
 const WEB_PLANS = {                                         // ids = POLAR_CONFIG.*.benefits values
   web_pass7:   { label: '7-day pass', kind: 'pass' },
@@ -802,6 +855,8 @@ if (IS_LOCAL && params.get('sales') === 'preview' && POLAR_ENV !== 'sandbox' && 
 const BUNDLE_URL = new URL('tex2docx.bundle.js', location.href).href;
 const MOCK_URL   = new URL('tex2docx-mock.js', location.href).href;
 const JSZIP_URL  = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js';
+// R297b: pdfjs-dist 6.5.438 next to the page (its build/ folder; fonts, CMaps, decoders, ICC beside it)
+const PDFJS_BASE = new URL('pdfjs/build/', location.href).href;
 
 /* ============================================================
  * GA4 — 숫자만 (파일 이름 · 본문 · 수식 · 키 금지)
@@ -818,7 +873,8 @@ function track(name, nums) {
  * ========================================================== */
 // R245: files = every accepted File (loose sources and archives), mainFile = the user's pick from files.mains (null = engine's)
 // R260d: otherFiles = paths of loose files skipped for their type (fig1.pdf …) — names only, so the engine can tell
-//   an extensionless \includegraphics{fig1} that a PDF was there (PDF row instead of "add the PNG / JPG")
+//   an extensionless \includegraphics{fig1} that a PDF was there (PDF row instead of "add the PNG / JPG").
+//   R297b: a .pdf is read now (IMAGE_EXTS); this keeps the other types (fig1.eps …)
 const state = { files: [], otherFiles: [], mainFile: null, result: null, docxUrl: null, license: null, busy: false, gen: 0 };
 
 const $ = (id) => document.getElementById(id);
@@ -950,15 +1006,31 @@ function addFiles(list) {
     }
     // R229 (low 10): the same ceiling for every text file; archives and images (R260) get the archive ceiling
     const max = (ARCHIVE_EXTS[e] || IMAGE_EXTS[e]) ? MAX_ARCHIVE_BYTES : HARD_MAX_TEX_BYTES;
+    // R297e (S2): a PDF too big to read goes by its name, as before R297b (placeholder + its row, R260d)
+    if (f.size > max && e === 'pdf') { nameOnly(f); return; }
     if (f.size > max) { notes.push(f.name + ' is ' + fmtSize(f.size) + ' — the limit is ' + fmtSize(max) + '.'); return; }
     const i = state.files.findIndex((g) => pathOf(g) === pathOf(f));
     if (i >= 0) state.files[i] = f; else state.files.push(f);     // the same file again replaces the old one
   });
-  const total = state.files.reduce((n, f) => n + f.size, 0);
-  if (state.files.length > MAX_FILES || total > MAX_TOTAL_BYTES) {
+  function nameOnly(f) {
+    skipped.push(f.name);
+    if (state.otherFiles.indexOf(pathOf(f)) < 0) state.otherFiles.push(pathOf(f));
+  }
+  // R297e (S2): over the set's limits, the PDFs (largest first) go by their names before the whole set is refused -
+  // a folder with the compiled main.pdf + PDF figures converted before R297b and still does
+  const tooMuch = () => state.files.length > MAX_FILES || state.files.reduce((n, f) => n + f.size, 0) > MAX_TOTAL_BYTES;
+  while (tooMuch()) {
+    const pdfs = state.files.filter((f) => ext(f.name) === 'pdf');
+    if (!pdfs.length) break;
+    const big = pdfs.reduce((a, b) => (b.size > a.size ? b : a));
+    state.files = state.files.filter((f) => f !== big);
+    nameOnly(big);
+  }
+  if (tooMuch()) {
     notes.push('That is more than the browser converter takes at once (' + MAX_FILES.toLocaleString('en-US') + ' files, ' + fmtSize(MAX_TOTAL_BYTES) + ').');
     state.files = [];
     state.otherFiles = [];
+    skipped.length = 0;                               // R297f NIT-3: the set is refused - no "Not read" names next to it
   }
   state.mainFile = null;                              // a new set of files: the engine picks the main file again
   renderFiles();
@@ -1031,47 +1103,155 @@ $('bib-input').addEventListener('change', (e) => { addFiles(e.target.files); e.t
 /* ============================================================
  * 변환
  * ========================================================== */
-const STAGES = ['read', 'parse', 'equations', 'write'];
+// R297b: 'figures' = the PDF figures rendered on this page (shown only when the paper has some). The steps only move
+// forward in a run: the conversion after the figures starts with its own 'read' again.
+const STAGES = ['read', 'figures', 'parse', 'equations', 'write'];
+const COUNTED = { figures: 'fig-count', equations: 'eq-count' };
+let stageAt = -1;
 function setStage(stage, done, total) {
   const i = STAGES.indexOf(stage);
-  $('steps-list').querySelectorAll('li').forEach((li, j) => {
+  if (i < 0 || i < stageAt) return;
+  stageAt = i;
+  if (stage === 'figures') $('fig-step').hidden = false;
+  $('steps-list').querySelectorAll('li').forEach((li) => {
+    const j = STAGES.indexOf(li.dataset.stage);
     li.classList.toggle('done', j < i);
     li.classList.toggle('active', j === i);
   });
+  $('fig-skip-row').hidden = stage !== 'figures';
   const bar = $('eq-bar');
-  if (stage === 'equations' && total) {
-    $('eq-count').textContent = done + '/' + total;
+  if (COUNTED[stage] && total) {
+    $(COUNTED[stage]).textContent = done + '/' + total;
     bar.hidden = false;
     bar.firstElementChild.style.width = Math.round(100 * done / total) + '%';
-  } else if (i > STAGES.indexOf('equations')) {
+  } else {
     bar.hidden = true;
   }
 }
 
 $('btn-convert').addEventListener('click', convert);
+// R297b: stop the figure renders that are left; the conversion goes on with placeholders for them
+$('btn-fig-skip').addEventListener('click', () => { if (state.figStop) { state.figStop.abort(); $('btn-fig-skip').disabled = true; } });
+
+/* R297b: pdf.js and Tex2Docx.PdfRaster on the main thread (pdf.js renders nothing in the converter's blob: worker, R297).
+   Loaded once per page, only when a paper has a PDF figure: the bundle (same file as the worker's, cached) + pdf.js. */
+let rasterP = null;
+function loadRaster() {
+  if (!rasterP) rasterP = (async () => {
+    if (!(window.Tex2Docx && window.Tex2Docx.PdfRaster)) {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = USE_MOCK ? MOCK_URL : BUNDLE_URL;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('bundle'));
+        document.head.append(s);
+      });
+    }
+    const PR = window.Tex2Docx && window.Tex2Docx.PdfRaster;
+    if (!PR) throw new Error('PdfRaster missing');
+    return { PR, pdfjs: await PR.loadPdfjs(PDFJS_BASE) };
+  })();
+  rasterP.catch(() => { rasterP = null; });            // a failed load is tried again on the next conversion
+  return rasterP;
+}
+const FIG_DPI = 200;                                   // PDF figures are rendered at this resolution (named in the report)
+const RASTER_LOAD_MS = 30 * 1000;                      // R297e (S3): pdf.js + the bundle, else the figures are placeholders
+// R297e (S5): this browser cannot render PDF figures (only canRasterize() false, R297f NIT-2) - every one is a placeholder and the free report promises no images
+const RASTER_UNAVAILABLE = () => ({ _unavailable: true });
+// pdf.js 6.5 calls these without a fallback (main thread and its worker): Chrome / Edge 147, Firefox 144, Safari 26.2 have
+// them all. Firefox 137 / WebKit 18.4 drew no figure (R297e: getOrInsertComputed is not a function)
+function canRasterize() {
+  return typeof Map.prototype.getOrInsertComputed === 'function' && typeof Math.sumPrecise === 'function' &&
+    typeof Uint8Array.prototype.toHex === 'function' && typeof Uint8Array.fromBase64 === 'function' && typeof Promise.withResolvers === 'function';
+}
+/* → convert's pdfRaster. Never throws (R297e N1): pdf.js that does not load in RASTER_LOAD_MS, or a render pass that
+   throws = {} (R297f NIT-2: a slow network is not this browser - before the cut failed, past it still the full file's). Skip while pdf.js is still loading = every figure 'stopped' (its own row). */
+async function renderFigures(targets, onProgress, signal) {
+  const report = (p) => { if (onProgress) onProgress({ stage: 'figures', done: p.done, total: p.total }); };
+  report({ done: 0, total: targets.length });
+  const SKIPPED = {}, LATE = {};
+  let R, timer, onAbort;
+  try {
+    R = await Promise.race([
+      loadRaster(),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(LATE), RASTER_LOAD_MS); }),
+      new Promise((resolve) => {
+        onAbort = () => resolve(SKIPPED);
+        if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort); }
+      }),
+    ]);
+  } catch (e) { R = LATE; }
+  clearTimeout(timer);
+  if (signal) signal.removeEventListener('abort', onAbort);
+  if (R === LATE) return {};
+  if (R === SKIPPED) {
+    const raster = { _dpi: FIG_DPI };
+    targets.forEach((t) => { raster[t.key] = { error: 'stopped' }; });
+    return raster;
+  }
+  try {
+    const rr = await R.PR.rasterize(targets, Object.assign({ pdfjs: R.pdfjs, dpi: FIG_DPI, onProgress: report, signal }, R.PR.assets(PDFJS_BASE)));
+    return rr.raster;
+  } catch (e) { return {}; }
+}
+/* The renders go to the worker as transfers (each buffer once: a PNG-named .pdf passes through as one buffer). */
+function rasterTransfer(raster) {
+  const seen = new Set();
+  Object.keys(raster).forEach((k) => { const r = raster[k]; if (r && r.png && r.png.buffer) seen.add(r.png.buffer); });
+  return Array.from(seen);
+}
 
 /* One conversion in the Worker. Files are re-read from the File objects each time (the buffers
-   are transferred), so the full run after an unlock does not need the user to drop the file again. */
-async function runConvert(preview, onProgress) {
+   are transferred), so the full run after an unlock does not need the user to drop the file again.
+   R297b: an upload with a PDF (loose, or maybe in an archive) asks the worker for its PDF figures first
+   (figureTargets), renders them here, then converts with the renders and the files the worker already unpacked. */
+async function runConvert(preview, onProgress, signal) {
   await startWorker();
   // R229: the full file only after Polar says yes in this tab — never from localStorage alone (fail closed)
   if (!preview && !(await verifyLicense())) preview = true;
   const picked = state.files.slice();
-  const bufs = await Promise.all(picked.map((f) => f.arrayBuffer()));
-  const files = picked.map((f, i) => ({ name: pathOf(f), buf: bufs[i] }));
+  const read = async () => {
+    const bufs = await Promise.all(picked.map((f) => f.arrayBuffer()));
+    return picked.map((f, i) => ({ name: pathOf(f), buf: bufs[i] }));
+  };
+  let files = await read();
   const options = {
     paper: $('opt-paper').value,
     liveFields: $('opt-live').checked,
     bibStyle: $('opt-style').value,
     mainFile: state.mainFile,
-    preview: preview ? { pages: FREE_PREVIEW_PAGES } : null,
+    preview: preview ? { pages: FREE_PREVIEW_PAGES } : null,                 // R297b: figureTargets cuts there too
     otherFiles: state.otherFiles.length ? state.otherFiles.slice() : null,   // R260d: names only, no bytes
   };
-  const texBytes = bufs.reduce((n, b) => n + b.byteLength, 0);    // everything dropped (GA4: size only)
-  const m = await callWorker({ type: 'convert', files, options }, files.map((f) => f.buf), onProgress);
-  if (m.type === 'failed') throw Object.assign(new Error(m.error.message), m.error, { texBytes });
+  const texBytes = files.reduce((n, f) => n + f.buf.byteLength, 0);    // everything dropped (GA4: size only)
+  const failed = (m) => Object.assign(new Error(m.error.message), m.error, { texBytes });
+  let msg = { type: 'convert', files, options }, figs = 0;
+  if (picked.some((f) => ext(f.name) === 'pdf' || isArchive(f))) {
+    const t = await callWorker({ type: 'targets', files, options }, files.map((f) => f.buf), onProgress);
+    if (t.type === 'failed') throw failed(t);
+    // R297e (S5): a browser pdf.js cannot run in renders nothing and the free report promises no images
+    const can = canRasterize();
+    let raster;
+    if (t.targets && t.targets.length) {
+      figs = t.targets.length;
+      raster = can ? await renderFigures(t.targets, onProgress, signal) : RASTER_UNAVAILABLE();
+      t.targets = null;
+    } else {
+      // no PDF figure (before the free cut): an empty raster, so the free report counts the PDF figures past the cut as
+      // the full file's (R297c), not "not inserted in this version"
+      raster = can ? { _dpi: FIG_DPI } : RASTER_UNAVAILABLE();
+    }
+    // R297e (S1): the worker kept what it unpacked (S4: by id) - no second read, no second unpack
+    if (t.kept) msg = { type: 'convert', files: [], options, pdfRaster: raster, held: t.id };
+    else { files = await read(); msg = { type: 'convert', files, options, pdfRaster: raster }; }
+  }
+  const transfer = (msg.pdfRaster ? rasterTransfer(msg.pdfRaster) : []).concat(msg.files.map((f) => f.buf));
+  const m = await callWorker(msg, transfer, onProgress);
+  msg = null;
+  if (m.type === 'failed') throw failed(m);
   m.texBytes = texBytes;
   m.preview = !!preview;
+  m.pdfFigures = figs;
   return m;
 }
 
@@ -1092,28 +1272,41 @@ function totalPages(r) {
   return (c && c.totalEstPages) || state.totalPages || null;
 }
 
+/* The steps card from the start of a run (a conversion, or the full one after a key, R297e S6) → that run's Skip signal. */
+function progressStart() {
+  $('progress-doc').textContent = state.mainFile || inputLabel();
+  $('eq-count').textContent = '';
+  $('fig-count').textContent = '';
+  $('eq-bar').hidden = true;
+  $('fig-step').hidden = true;                        // R297b: shown when the paper turns out to have PDF figures
+  $('btn-fig-skip').disabled = false;
+  stageAt = -1;
+  const figStop = state.figStop = new AbortController();
+  show('progress-stage');
+  setStage('read');
+  return figStop;
+}
+
 async function convert() {
   if (!hasInput() || state.busy) return;
   state.busy = true;
   state.licenseNote = null;
-  $('progress-doc').textContent = state.mainFile || inputLabel();
-  $('eq-count').textContent = '';
-  $('eq-bar').hidden = true;
-  show('progress-stage');
+  const figStop = progressStart();
   if (!state.restoring) revealSlot();                 // R260m: once per run; result / failure replace it in place
-  setStage('read');
   state.totalPages = null;
   let m;
   try {
-    m = await runConvert(!hasStoredKey(), (p) => setStage(p.stage, p.done, p.total));
+    m = await runConvert(!hasStoredKey(), (p) => setStage(p.stage, p.done, p.total), figStop.signal);
   } catch (e) {
     state.busy = false;
+    state.figStop = null;
     if (e.texBytes && !state.restoring) track('tex2docx_convert', { ok: 0, size_kb: kb(e.texBytes) });
     state.restoring = false;
     fail(e.code ? e : { code: 'load', message: e.message });
     return;
   }
   state.busy = false;
+  state.figStop = null;
   state.result = m;
   state.totalPages = totalPages(m);
   const s = m.stats || {};
@@ -1122,6 +1315,7 @@ async function convert() {
     refs_undefined: s.refsUndefined, citations: s.citations, dropped: countOf(m.report && m.report.dropped),
     needs: countOf(m.report && m.report.needsYou), preview: m.preview ? 1 : 0, total_pages: roundPages(state.totalPages),
     files: state.files.length, archives: state.files.filter(isArchive).length,                // R245: counts only
+    pdf_figures: m.pdfFigures,                                                                // R297b: PDF figures rendered here (count)
     includes: m.files && m.files.included ? m.files.included.length : undefined,
     missing: m.files && m.files.missing ? m.files.missing.length : undefined,
   });
@@ -1526,18 +1720,25 @@ async function upgradeToFull(btn, msg) {
   const gen = state.gen;
   if (btn) btn.disabled = true;
   if (msg) { msg.textContent = 'Key accepted — preparing the full document…'; msg.className = 'key-msg'; }
+  // R297e (S6): the same steps card + Skip as a conversion (PDF figures can take a while); the result comes back after
+  const figStop = progressStart();
+  const back = () => { state.figStop = null; if (curStage === 'progress-stage') show(state.result ? 'result-stage' : 'upload-stage'); };
   try {
-    const m = await runConvert(false);
-    if (gen !== state.gen) { state.upgrading = false; return; }   // the user started over meanwhile
+    const m = await runConvert(false, (p) => setStage(p.stage, p.done, p.total), figStop.signal);
+    if (gen !== state.gen) { state.upgrading = false; back(); return; }   // the user started over meanwhile
     state.result = m;
     if (!state.totalPages) state.totalPages = totalPages(m);
     setDocxUrl(m);
     renderSummary();
     renderDownload();
+    back();
     keepResult(m);
   } catch (e) {
-    if (btn) btn.disabled = false;
-    if (msg) { msg.textContent = 'The full conversion failed. ' + (e.message || ''); msg.className = 'key-msg error'; }
+    back();
+    if (gen === state.gen) {
+      if (btn) btn.disabled = false;
+      if (msg) { msg.textContent = 'The full conversion failed. ' + (e.message || ''); msg.className = 'key-msg error'; }
+    }
   }
   state.upgrading = false;
 }
