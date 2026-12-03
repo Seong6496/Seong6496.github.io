@@ -85,7 +85,7 @@ Not every reader needs the project.
 
 ### For a co-author who does not use LaTeX
 
-Some co-authors want to read and mark up the paper in Word. Drop the source `.zip` into the [LaTeX to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=share-overleaf-project) and send them the `.docx`. Equations come out as Word equations they can edit, citations and cross-references carry over, and PNG and JPG figures are placed. PDF and EPS figures are placeholders in this version. The report lists everything that did not carry over.
+Some co-authors want to read and mark up the paper in Word. Drop the source `.zip` into the [LaTeX to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=share-overleaf-project) and send them the `.docx`. Equations come out as Word equations they can edit, citations and cross-references carry over, and PNG, JPG and PDF figures are placed. EPS figures are placeholders in this version. The report lists everything that did not carry over.
 
 The full report and the first 3 pages are free, so you can check how your paper comes out before you send anything. Their edits come back to you as a Word file; you copy the changes into Overleaf yourself.
 

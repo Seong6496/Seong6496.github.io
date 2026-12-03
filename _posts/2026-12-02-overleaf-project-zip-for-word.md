@@ -44,7 +44,7 @@ Each part of the project fills a different part of the Word file:
 |---|---|
 | `main.tex` | The preamble and the body |
 | Chapter files (`\input`, `\include`, `\subfile`, `\import`) | The chapters, read in place |
-| PNG and JPG figures | The figures, inserted where `\includegraphics` puts them |
+| PNG, JPG and PDF figures | The figures, inserted where `\includegraphics` puts them |
 | `.bbl` (or `.bib`) | Numbered citations and the reference list |
 
 Uploaded alone, `main.tex` still converts, but:
@@ -64,8 +64,8 @@ The full report and the first 3 pages of the Word file are free, so you can chec
 A few report lines are specific to project uploads:
 
 - **Main file.** If several `.tex` files have `\begin{document}` (a main paper and a supplement, say), the report says which one was used. Pick another under **Main file** if it chose the wrong one.
-- **Files that were not unpacked.** The report lists files it did not take from the archive, such as fonts and PDF or EPS figures. That is normal for files the Word file has no use for.
-- **PDF and EPS figures.** These stay placeholders in this version, with their caption and number kept. If a figure matters, export it as PNG from the program that made it, add it to the project with the same name, and download again.
+- **Files that were not unpacked.** The report lists files it did not take from the archive, such as fonts and EPS figures. That is normal for files the Word file has no use for.
+- **EPS figures.** These stay placeholders in this version, with their caption and number kept. If a figure matters, export it as PNG or PDF from the program that made it, add it to the project with the same name, and download again.
 - **Citations shown as ?** A citation with no entry in the `.bbl` or `.bib` is shown as **?** in red. That usually means the `.bib` is missing an entry, or the `.bbl` is older than your last edit.
 
 Everything the converter could not carry over is listed in the report and marked in the document, so you can find each spot in Word.

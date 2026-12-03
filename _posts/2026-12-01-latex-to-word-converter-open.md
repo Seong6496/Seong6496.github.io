@@ -8,7 +8,7 @@ categories: [LaTeXFlow, Guide]
 tags: [latex, word, docx, tex-to-docx, equations, cross-references, citations, figures, thesis, web-app]
 math: false
 pin: false
-description: "The .tex to Word converter is open. Drop the whole project as a .zip: PNG and JPG figures are placed, \\input chapters and the .bib come along, thesis title blocks, line spacing and chapter openings follow the PDF, and equation and reference numbers stay live Word fields. Measured on 53 arXiv papers it had never seen. The first 3 pages and the full report are free."
+description: "The .tex to Word converter is open. Drop the whole project as a .zip: PNG, JPG and PDF figures are placed, \\input chapters and the .bib come along, thesis title blocks, line spacing and chapter openings follow the PDF, and equation and reference numbers stay live Word fields. Measured on 53 arXiv papers it had never seen. The first 3 pages and the full report are free."
 ---
 
 <!-- R280 (corpus, 2026-11-30). Rewrite of the R262 draft for 12-01. Every number and claim with its source: google-docs-latex-addon/.tmp/r280_launch_post.md.
@@ -27,7 +27,7 @@ Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. Th
 
 ## What is new since the first build
 
-- **Figures in the Word file.** PNG and JPG figures are placed where they are in the source, at the width you gave them (`width=0.5\textwidth`, `scale=` …), and sub-figures sit side by side with their (a), (b) captions. In 71 arXiv projects with PNG or JPG figures, all 582 went in.
+- **Figures in the Word file.** PNG, JPG and PDF figures are placed where they are in the source, at the width you gave them (`width=0.5\textwidth`, `scale=` …), and sub-figures sit side by side with their (a), (b) captions. In 71 arXiv projects with PNG or JPG figures, all 582 went in.
 - **Theses.** The title block keeps the class's fields as lines (Advisor, Supervisor, Department …), epigraphs come through as blocks, and `\listoffigures` and `\listoftables` become Word lists that fill when you update fields.
 - **Your manuscript's layout.** Double or one-and-a-half spacing from `setspace` or `\linespread` is the Word file's spacing, and in a book or thesis class each chapter starts on a new page with "Chapter N" above its title, as in the PDF.
 - **Your own macros.** Plain definitions in the `.sty` or `.cls` files you upload with the paper are read, so commands like `\pd` or `\avg` from your own style file come out as maths, not red text.
@@ -72,7 +72,7 @@ For the whole file, a **7-day pass is $6.99** (one payment, for a submission or 
 
 ## Two kinds of figure to add by hand
 
-- **PDF and EPS figures** are a box in the Word file for now, "[Image: plot.pdf — insert here]", with the caption and number kept. The report names each file. Saving the figure as PNG gets it placed today.
+- **EPS figures** are a box in the Word file for now, "[Image: plot.eps — insert here]", with the caption and number kept. The report names each file. Saving the figure as PNG or PDF gets it placed.
 - **Drawings** (TikZ, PGFPlots, pspicture and similar) are a box "[Drawing: tikzpicture — insert image here]", with the caption and number kept. Export the drawing from your PDF as an image and paste it into the box.
 
 Either way the numbering around the figure is already right, so pasting the image is the only step left.
