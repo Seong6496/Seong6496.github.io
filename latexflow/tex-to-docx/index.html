@@ -5,7 +5,7 @@
 <!-- R248 (S5): what this page may load and where it may send. connect-src = the Polar licence API + GA4 only, so even a bug
      cannot post a file anywhere else. R252: the Polar checkout embed host + frame-src for its overlay (R282: Polar only, no Lemon Squeezy). script-src hashes = the two inline scripts: dev/page-check.js --write after
      editing them (sync-landing runs --check and refuses a stale hash). The worker is a blob: and inherits this policy. R297b/e: worker-src / font-src 'self' = pdf.js (pdfjs/); connect-src has no 'self' (N2). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-YKl7z+In7IVVn0gO2h+riEqCRQ7ktW7rvsqYmFuBsWs='; worker-src blob: 'self'; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.googletagmanager.com https://cdn.jsdelivr.net/npm/@polar-sh/checkout@0.6.0/dist/embed.global.js 'sha256-u/EKapQWZSiFAq5K8nAO9iXdsdvzFMcyOy2eh5U2aqQ=' 'sha256-9z7S91eWA9t1AfW+GauRBqZ7mgNvDQpzA6+kgu0I3vw='; worker-src blob: 'self'; connect-src https://api.polar.sh https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; img-src 'self' data: https://*.google-analytics.com https://*.googletagmanager.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com https://cdn.jsdelivr.net; frame-src https://api.polar.sh https://buy.polar.sh https://polar.sh; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LaTeXFlow · LaTeX to Word: Convert a .tex File to an Editable .docx</title>
 <meta name="description" content="Convert a LaTeX (.tex) file to a Word .docx in your browser. Equations become editable Word equations, numbers and cross-references carry over, and a report lists everything that changed." />
@@ -323,6 +323,23 @@
   }
   .house-cta:hover { background: var(--accent-hover); }
 
+  /* ── pricing (R302) ── */
+  .head-links { display: flex; align-items: center; gap: 18px; }
+  #pricing { margin: 48px auto 24px; scroll-margin-top: 16px; }
+  #pricing h2 { font-family: var(--font-display); font-size: 22px; font-weight: 500; margin-bottom: 14px; }
+  .price-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .price-card {
+    background: var(--bg-card); border: 0.5px solid var(--border); border-radius: var(--radius-lg); padding: 18px 18px 20px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .price-card h3 { font-size: 16px; font-weight: 600; }
+  .price-card .price { font-family: var(--font-display); font-size: 26px; font-weight: 500; }
+  .price-card p { font-size: 15px; color: var(--ink-600); line-height: 1.5; }
+  .price-card .price-buy { margin-top: auto; padding-top: 8px; }
+  .price-note { font-size: 14px; color: var(--text-muted); margin-top: 12px; }
+  .price-key { margin-top: 18px; }
+  .price-key label { display: block; font-size: 15px; font-weight: 500; margin-bottom: 6px; }
+
   /* ── info ── */
   .info { margin-top: 64px; padding-top: 8px; border-top: 0.5px solid var(--border); }
   .info h2 { font-family: var(--font-display); font-size: 22px; font-weight: 500; margin: 36px 0 12px; }
@@ -350,6 +367,7 @@
     .hero-h1 { font-size: 27px; }
     .hero-sub { font-size: 18px; }
     .card { padding: 18px; }
+    .price-grid { grid-template-columns: 1fr; }
   }
 </style>
 <script>
@@ -378,7 +396,10 @@
     <span class="brand-name">LaTeXFlow</span>
     <span class="brand-sub">LaTeX → Word</span>
   </div>
-  <a class="brand-link" href="https://mathsystem.dev/" target="_blank" rel="noopener">MathSystem <i class="ti ti-external-link" aria-hidden="true"></i></a>
+  <div class="head-links">
+    <a class="brand-link" id="pricing-link" href="#pricing" hidden>Pricing</a>
+    <a class="brand-link" href="https://mathsystem.dev/" target="_blank" rel="noopener">MathSystem <i class="ti ti-external-link" aria-hidden="true"></i></a>
+  </div>
 </header>
 
 <main>
@@ -545,6 +566,41 @@
     </dialog>
   </section>
 
+  <!-- R302 (user 12-05): the prices before any upload. Hidden while sales are off (salesOff), like the header link.
+       Prices and buy buttons are filled from PRICES / buyLinks(); the key row uses the same unlock() as the result card.
+       Card texts are the user's (12-05, verbatim). No refund wording here — the footer links the policy. -->
+  <section id="pricing" aria-labelledby="pricing-h" hidden>
+    <h2 id="pricing-h">Pricing</h2>
+    <div class="price-grid">
+      <div class="price-card">
+        <h3>Free</h3>
+        <div class="price">$0</div>
+        <p>The full report and the first 3 pages of the Word file.</p>
+      </div>
+      <div class="price-card">
+        <h3>7-day pass</h3>
+        <div class="price" data-price="web_pass7"></div>
+        <p>One payment. Full .docx files for 7 days.</p>
+        <div class="price-buy" data-buy="web_pass7"></div>
+      </div>
+      <div class="price-card">
+        <h3>Monthly</h3>
+        <div class="price" data-price="web_monthly"></div>
+        <p>Billed monthly. Full .docx files while the subscription is active.</p>
+        <div class="price-buy" data-buy="web_monthly"></div>
+      </div>
+    </div>
+    <p class="price-note">Each key works in up to 2 browsers. Google Docs™ add-on keys do not unlock the converter.</p>
+    <div class="price-key">
+      <label for="pricing-key-input">Have a key?</label>
+      <div class="key-row">
+        <input type="text" id="pricing-key-input" placeholder="Enter license key" autocomplete="off" spellcheck="false" />
+        <button type="button" class="btn-primary" id="pricing-unlock">Unlock</button>
+      </div>
+      <div class="key-msg" id="pricing-key-msg" role="status"></div>
+    </div>
+  </section>
+
   <section id="page-rest">
     <div class="trust-badges" aria-label="What you get">
       <span class="badge"><i class="ti ti-math" aria-hidden="true"></i> Editable Word equations</span>
@@ -575,6 +631,7 @@
   <a href="https://mathsystem.dev/latexflow/web/">LaTeXFlow Scan</a>
   <a href="https://mathsystem.dev/latexflow/privacy/">Privacy Policy</a>
   <a href="https://mathsystem.dev/latexflow/terms/">Terms of Service</a>
+  <a href="https://mathsystem.dev/latexflow/terms/#converter-refunds">Refund policy</a>
   <a href="https://mathsystem.dev/latexflow/support/">Support</a>
 </footer>
 
@@ -839,6 +896,9 @@ const WEB_PLANS = {                                         // ids = POLAR_CONFI
   web_pass7:   { label: '7-day pass', kind: 'pass' },
   web_monthly: { label: 'Monthly subscription', kind: 'sub' },
 };
+// R302: the one place the prices are written — the buy buttons and the Pricing cards read them (Polar's checkout holds the real price)
+const PRICES = { web_pass7: '$6.99', web_monthly: '$19.99' };
+const PRICE_UNIT = { web_pass7: '', web_monthly: ' / month' };
 // { k, iid, plan, exp, okAt, st } — R252: one entry per Polar env (R282: same key value as before)
 const LICENSE_CACHE_KEY = 'latexflow_tex2docx_license_polar_' + POLAR_ENV;
 const INSTANCE_KEY      = 'latexflow_tex2docx_instance';   // random per-browser instance name (= Polar activation label)
@@ -1568,7 +1628,7 @@ function renderDownload() {
   lock.append(msg);
   // one button per product (Polar overlay on this page). No checkout = salesOff() returned above.
   const getRow = el('div', 'get-row');
-  getRow.append(...buyLinks(checkoutUrls(), 'house-cta'));   // R254: filled buttons
+  getRow.append(...buyLinks(checkoutUrls(), 'house-cta', 'result'));   // R254: filled buttons
   loadPolar();                                                 // ready before the first click (an async open would be popup-blocked)
   lock.append(getRow);
   card.append(lock);
@@ -1581,7 +1641,8 @@ function renderDownload() {
   if (state.license && !state.license.ok) showKeyMsg(msg, state.license);
   // the note stays through the downgrade's second render (R229 nit); a new file or Start over clears it
   if (state.licenseNote) { msg.textContent = state.licenseNote; msg.className = 'key-msg'; }
-  if (state.purchased && !(state.license && state.license.ok)) showPurchased(msg, input);   // survives a re-render; never stored
+  // survives a re-render; never stored. R302: a purchase from the Pricing section fills the key in there instead
+  if (state.purchased && state.buyFrom !== 'pricing' && !(state.license && state.license.ok)) showPurchased(msg, input);
 }
 
 /* ============================================================
@@ -1595,13 +1656,14 @@ function checkoutUrls() {
   return urls.web_pass7 && urls.web_monthly ? urls : null;
 }
 const salesOff = () => !checkoutUrls();
-// one link per product (Polar overlay)
-function buyLinks(co, cls) {
-  return [[co.web_pass7, 'Buy a 7-day pass ($6.99)'], [co.web_monthly, 'Buy the monthly pass ($19.99)']].map(([href, label]) => {
+// one link per product (Polar overlay). R302: from = 'result' | 'pricing' — the key box the bought key is filled into
+function buyLinks(co, cls, from) {
+  return [[co.web_pass7, 'Buy a 7-day pass (' + PRICES.web_pass7 + ')'], [co.web_monthly, 'Buy the monthly pass (' + PRICES.web_monthly + ')']].map(([href, label]) => {
     // a plain link to the checkout page is the fallback: embed not loaded (yet / blocked) → checkout in a new tab
     const buy = el('a', cls, label);
     buy.href = href; buy.target = '_blank'; buy.rel = 'noopener';
     buy.addEventListener('click', (e) => {
+      state.buyFrom = from;
       track('tex2docx_license_click');                  // R214: license events carry no params
       if (polarReady()) { e.preventDefault(); openCheckout(href); }
     });
@@ -1662,8 +1724,8 @@ async function polarFetchKey(tok, cs) {
       if (!lk || typeof lk.key !== 'string') continue;
       if (state.license && state.license.ok) return;   // already unlocked meanwhile
       state.purchased = { key: lk.key };
-      const input = $('key-input'), msg = $('key-msg');
-      if (input && msg) showPurchased(msg, input);
+      const box = keyBox();
+      if (box) showPurchased(box.msg, box.input);
       return;
     } catch (e) { if (e && e.stop) return; }
   }
@@ -1692,8 +1754,14 @@ function loadPolar() {
 function onCheckoutSuccess(key) {
   state.purchased = { key: key };
   track('tex2docx_checkout_success');
-  const input = $('key-input'), msg = $('key-msg');
-  if (input && msg) showPurchased(msg, input);
+  const box = keyBox();
+  if (box) showPurchased(box.msg, box.input);
+}
+/* R302: the key box of the section the buyer clicked in (Pricing, or the result card) */
+function keyBox() {
+  const p = state.buyFrom === 'pricing';
+  const input = $(p ? 'pricing-key-input' : 'key-input'), msg = $(p ? 'pricing-key-msg' : 'key-msg');
+  return input && msg ? { input, msg } : null;
 }
 function showPurchased(msg, input) {
   const k = state.purchased && state.purchased.key;
@@ -2031,17 +2099,19 @@ async function keyCall(op, params) {
   return m.activatedInstance ? Object.assign({}, j, { activatedInstance: m.activatedInstance }) : j;
 }
 
-function licenseChip() {
+function licenseChip(noOff) {
   const wrap = el('span', 'licensed-wrap');
   const j = state.license || {};
   const chip = el('span', 'licensed-chip');
   chip.innerHTML = '<i class="ti ti-key" aria-hidden="true"></i>';
   const label = (WEB_PLANS[j.plan] || {}).label || 'Converter pass';
   chip.append(document.createTextNode(label + ((WEB_PLANS[j.plan] || {}).kind === 'pass' && j.exp ? ' · until ' + fmtDate(j.exp) : ' · active')));
+  wrap.append(chip);
+  if (noOff) return wrap;                                // R302: the Pricing key row — Deactivate stays under Convert only
   const off = el('button', 'link-btn', 'Deactivate on this browser');
   off.type = 'button';
   off.addEventListener('click', () => deactivate(off));
-  wrap.append(chip, off);
+  wrap.append(off);
   return wrap;
 }
 
@@ -2136,6 +2206,7 @@ function onLicenseChanged() {
 
 /* One line under Convert on the upload screen: pass active / ended. */
 function renderLicenseLine() {
+  renderPricingKey();
   const line = $('license-line');
   line.textContent = '';
   line.className = 'license-line';
@@ -2148,6 +2219,14 @@ function renderLicenseLine() {
     return;
   }
   line.hidden = true;
+}
+/* R302: the Pricing key row shows the same chip (no Deactivate) while a pass is active; a key error from its own
+   Unlock stays until the next try. */
+function renderPricingKey() {
+  const msg = $('pricing-key-msg');
+  if (!msg || salesOff()) return;
+  if (showsLicensed()) { msg.textContent = ''; msg.className = 'key-msg'; msg.append(licenseChip(true)); }
+  else if (msg.querySelector('.licensed-chip')) msg.textContent = '';
 }
 function alertLine(text, isError) {
   const line = $('license-line');
@@ -2331,6 +2410,33 @@ let startShots = function () {};
 $('pay-name').textContent = PAY_NAME;
 claimTab().then(() => restoreScreen()).then(() => keepSweep()).catch(() => {});
 $('privacy-key').hidden = salesOff();             // R254: no key box while sales are off - no key sentence either
+/* R302 — Pricing section: prices from PRICES, the same buy buttons (Polar overlay), and a key row on the first screen.
+   The embed loads when the section nears the view (as the result card loads it when drawn), before a click can need it. */
+(function () {
+  if (salesOff()) return;
+  const sec = $('pricing');
+  sec.hidden = false;
+  $('pricing-link').hidden = false;
+  sec.querySelectorAll('[data-price]').forEach((n) => { n.textContent = PRICES[n.dataset.price] + PRICE_UNIT[n.dataset.price]; });
+  const [b7, bm] = buyLinks(checkoutUrls(), 'house-cta', 'pricing');
+  sec.querySelector('[data-buy="web_pass7"]').append(b7);
+  sec.querySelector('[data-buy="web_monthly"]').append(bm);
+  const input = $('pricing-key-input'), btn = $('pricing-unlock'), msg = $('pricing-key-msg');
+  const submit = async () => {
+    await unlock(input.value.trim(), btn, msg);
+    if (!/\berror\b/.test(msg.className)) renderPricingKey();   // a failed upgrade keeps its message
+  };
+  btn.addEventListener('click', submit);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  // tex2docx_pricing_view: once per page, when a quarter of the section is on screen (paywall_view covers the result card only)
+  let seen = false;
+  const onView = () => { if (!seen) { seen = true; track('tex2docx_pricing_view'); } };
+  if (!('IntersectionObserver' in window)) { loadPolar().catch(() => {}); return; }
+  const near = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { near.disconnect(); loadPolar().catch(() => {}); } }, { rootMargin: '600px 0px' });
+  near.observe(sec);
+  const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); onView(); } }, { threshold: 0.25 });
+  io.observe(sec);
+})();
 loadLicense();
 </script>
 </body>
