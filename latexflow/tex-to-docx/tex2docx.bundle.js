@@ -6,19 +6,21 @@
  *   src/LicenseLS.gs  74de97b5353a
  *   src/ExportSelfTestData.gs  6df6b6bd8a87
  *   src/ImportText.gs  f13da45be21b
- *   src/ImportParse.gs  8c41ff76d1c4
+ *   src/ImportCore.gs  33713a2bdee5
+ *   src/ImportParse.gs  cfec2dd245e7
  *   src/ImportPlan.gs  eea67b47952e
  *   src/ExportTree.gs  6e234eb3411f
  *   src/LfxPath.gs  d5a9b319afe6
+ *   engine/docx/src/tex-parse-word.js  058d83d3a584
  *   engine/omml/src/omml-engine.js  258673e6e458
  *   engine/docx/src/docx-writer.js  e5a9d40dba12
- *   engine/docx/src/tex2docx-core.js  0b91f4b27467
+ *   engine/docx/src/tex2docx-core.js  1c6884918b68
  *   engine/docx/src/zip.js  e32c65171933
  *   engine/docx/src/bib.js  daa8f7cb4d19
  *   engine/docx/src/license-web.js  d770843c9e0a
  *   engine/docx/src/archive.js  b5d477772f80
  *   engine/docx/src/pdf-raster.js  8e1e0bd47d7f
- *   engine/docx/src/tex2docx.js  198f6200e49f
+ *   engine/docx/src/tex2docx.js  9c672cfb79da
  */
 var Tex2Docx = (function () {
 var module = undefined, exports = undefined, define = undefined, self = undefined;
@@ -4331,43 +4333,16 @@ function importBlocksAsText(blocks) {
   });
 }
 
-// ==== src/ImportParse.gs ====
+// ==== src/ImportCore.gs ====
 /**
- * ImportParse.gs — `.tex` source → IR (docs/technical_guide/export_ir_spec.md
- * Doc / Block / Run shapes), the pure half of the .tex → Docs import
- * (docs/latexflow-import-plan-v0.md §2, §3-2, §4-4).
+ * ImportCore.gs — the shared LaTeX parser: `.tex` source → IR (docs/technical_guide/export_ir_spec.md Doc / Block / Run
+ * shapes). R299: the one parser both products run — the add-on's Import (.tex → Docs, src/ImportParse.gs) and the web
+ * converter (.tex → Word, engine/docx/src/tex-parse-word.js, bundle only). A product's own behaviour comes in through its
+ * profile (texParseCore(tex, profile, opts)); this file does not name a product (tests/export/parse-split.js).
  *
- * PURE JS — no Apps Script service global is referenced (tests/export/run.js greps
- * for them and runs this file in a Node `vm` sandbox with the Export pure layer).
- *
- * Entry point:
- *   importParseTex(tex) → { ir: { title, blocks, bib, meta }, warnings, stats, macros, mode }
- *
- * Scope = everything ExportEmit.gs emits (plan §2-3) + the fixed policies for the
- * constructs Export never emits (plan §2-3 second table). Math bodies are opaque
- * strings: whatever sits between `$…$`, `\(…\)`, `\[…\]` or `$$…$$` is stored
- * verbatim in `eqimg.latex` (user macros expanded). A top-level display environment
- * is rewritten to the body of a `\[ … \]` (`\begin{align*}` → `\begin{aligned}`,
- * _ipEnvAsBracket) because the writer puts equations into the document as delimited
- * text that Scan must be able to find (decision 2026-10-02). Every rejected construct
- * keeps its source text (a monospace run / paragraph) and its source line in the warning.
- *
- * Two paragraph modes (decided by the file, not by an option):
- *   'lfx' — the file starts with our own header comment (`% LaTeXFlow Export …`):
- *           one source line = one Docs paragraph, exactly the emitter's inverse. This
- *           is what makes our own output round-trip structurally identical (plan §4-4 ③,
- *           fixture v2 byte identity). Empty lines depend on the format in the header:
- *             format 1 (v11/v12, no "(format N)"): every empty line = one `blank` block;
- *             format 2 (v13+): the emitter puts one separator line between blocks
- *               (exportLinesSeparated, ExportEmit.gs); an empty-line run where that rule
- *               holds carries one separator, the remaining empty lines are `blank` blocks.
- *   'tex' — any other file: TeX semantics. A blank line ends a paragraph, a single
- *           newline is a space; a `blank` block is written only between two text
- *           paragraphs (so the re-exported .tex keeps the paragraph break).
- *
- * Own-output recognition (plan §3-2 rule 6): the warning header comment, the
- * `\LFXmissing` definition block (EXPORT_LFXMISSING_DEF) and the packages our own
- * preamble writes are recognised and dropped with zero warnings.
+ * PURE JS — no Apps Script service global is referenced (tests/export/run.js greps for them and runs this file in a Node
+ * `vm` sandbox with the Export pure layer). Apps Script loads every .gs into one global scope: top-level here is function
+ * declarations and constants; a constant reads only files loaded earlier (tests/export/parse-split.js rule 3).
  */
 
 // ── Constants ────────────────────────────────────────────────────────────────
@@ -4412,139 +4387,6 @@ const _IP_IGNORE_CMDS   = { noindent: 0, indent: 0, centering: 0, raggedright: 0
                             addcontentsline: 3, phantomsection: 0,     // both: Export v15 writes them after a starred heading
                             selectlanguage: 1,     // R71: a babel language switch; the text after it stays
                             xspace: 0 };           // R71: xspace's space-or-not after a macro body (2501.02448)
-/** R232 docx mode only: invisible-in-PDF commands → number of arguments to skip (the add-on's Import keeps its behaviour). */
-const _IP_DOCX_INVISIBLE_CMDS = { index: 1, glossary: 1, nomenclature: 1, printindex: 0, makeindex: 0, makeglossary: 0, printglossary: 0,
-  bgroup: 0, egroup: 0, begingroup: 0, endgroup: 0, leavevmode: 0, nobreak: 0, unskip: 0, ignorespaces: 0, fi: 0, else: 0,
-  ifhmode: 0, ifvmode: 0, ifmmode: 0, ifinner: 0, empty: 0, nointerlineskip: 0, hypersetup: 1, pdfbookmark: 2, bookmark: 1,
-  phantomsection: 0, hypertargetonly: 1, linebreak: 0, nolinebreak: 0, pagebreak: 0, enlargethispage: 1, FloatBarrier: 0, clearpage: 0,
-  bigstrut: 1 /* R237: multirow's strut (its [t]/[b] option goes with it) */,
-  // R237: layout / font switches and TeX internals that print nothing
-  pushQED: 1, trivlist: 0, endtrivlist: 0, hfil: 0, hfilneg: 0, vfil: 0, null: 0, endgraf: 0, goodbreak: 0, filbreak: 0, boldmath: 0, unboldmath: 0,
-  makeatletter: 0, makeatother: 0, sloppy: 0, fussy: 0, raggedbottom: 0, flushbottom: 0, eject: 0, singlespacing: 0, onehalfspacing: 0,
-  doublespacing: 0, selectfont: 0, expandafter: 0, vadjust: 1, break: 0, usefont: 4, fontfamily: 1, fontseries: 1, fontshape: 1, fontencoding: 1,
-  setstretch: 1, linespread: 1, normalcolor: 0, removelastskip: 0, nopagebreak: 0, allowbreak: 0, protect: 0 };
-/** R237 docx mode only: text symbol commands the shared table does not have (amssymb / pifont / wasysym / babel-french …). */
-const _IP_DOCX_TEXT_SYMBOLS = { S: '§', textsection: '§', P: '¶', textparagraph: '¶', checkmark: '✓', degree: '°', textdegree: '°',
-  lq: '‘', rq: '’', DJ: 'Đ', dj: 'đ', textcopyright: '©', copyright: '©', textregistered: '®', texttrademark: '™', dag: '†', ddag: '‡',
-  dagger: '†', ddagger: '‡', Circle: '○', CIRCLE: '●', LEFTcircle: '◐', RIGHTcircle: '◑', Square: '☐', XBox: '☒', CheckedBox: '☑',
-  diamondsuit: '♢', heartsuit: '♡', spadesuit: '♠', clubsuit: '♣', texttildelow: '~', og: '« ', fg: ' »', textctc: 'ɕ',
-  pounds: '£', textsterling: '£', euro: '€', texteuro: '€', textyen: '¥', textcent: '¢', textbullet: '•', textperiodcentered: '·',
-  textmu: 'μ', textpm: '±', texttimes: '×', textdiv: '÷', textonehalf: '½', textonequarter: '¼', textthreequarters: '¾',
-  guillemotleft: '«', guillemotright: '»', guilsinglleft: '‹', guilsinglright: '›', quotedblbase: '„', quotesinglbase: '‚',
-  textlangle: '⟨', textrangle: '⟩', textasteriskcentered: '∗', textdagger: '†', textdaggerdbl: '‡', textordfeminine: 'ª', textordmasculine: 'º',
-  textexclamdown: '¡', textquestiondown: '¿', textvisiblespace: '␣', textthreesuperior: '³', texttwosuperior: '²', textonesuperior: '¹',
-  textnumero: '№', textestimated: '℮', textohm: 'Ω', textcelsius: '℃', textmho: '℧', textleftarrow: '←', textrightarrow: '→',
-  textuparrow: '↑', textdownarrow: '↓',
-  Checkmark: '✓', CheckmarkBold: '✔', XSolid: '✖', XSolidBold: '✖', XSolidBrush: '✘',   // R242 B10: bbding (2106.00154)
-  qed: '□', qedhere: '□', qedsymbol: '□', popQED: '□', qquad: '  ' };
-/** R237 docx mode: TeX / LaTeX length, glue and integer registers — met in running text they are assignments (no output). */
-const _IP_DOCX_REGISTERS = {};
-('labelsep topsep itemsep parsep partopsep parskip parindent leftmargin rightmargin labelwidth itemindent listparindent rightskip leftskip ' +
- 'parfillskip baselineskip lineskip lineskiplimit textwidth textheight linewidth columnwidth columnsep oddsidemargin evensidemargin topmargin ' +
- 'headheight headsep footskip marginparwidth marginparsep tabcolsep arraycolsep arrayrulewidth doublerulesep fboxsep fboxrule abovedisplayskip ' +
- 'belowdisplayskip abovedisplayshortskip belowdisplayshortskip abovecaptionskip belowcaptionskip medskipamount smallskipamount bigskipamount ' +
- 'lastskip unitlength jot mathsurround emergencystretch hfuzz vfuzz hsize vsize hangindent hangafter ' +
- 'finalhyphendemerits clubpenalty widowpenalty hyphenpenalty exhyphenpenalty interlinepenalty displaywidowpenalty brokenpenalty ' +
- 'predisplaypenalty postdisplaypenalty interfootnotelinepenalty tolerance pretolerance hbadness vbadness doublehyphendemerits adjdemerits ' +
- 'linepenalty floatsep textfloatsep intextsep dblfloatsep dbltextfloatsep footnotesep ' +
- 'epigraphwidth epigraphrule epitextskip episourceskip beforeepigraphskip afterepigraphskip').split(' ').forEach(function (n) { _IP_DOCX_REGISTERS[n] = 1; });
-/**
- * R237 docx mode: the value after a register / \hskip / \kern: `= 0pt`, `0.1em`, `3truepc`, `-10000`, `.5\textwidth`, `\labelsep`,
- * `1em plus 2pt minus 1fil` → index after it (nothing read when no value follows; a command is a value only when it is a register).
- */
-function _ipDocxSkipValue(src, k, end) {
-  let q = k;
-  const s = function () { return src.slice(q, Math.min(end, q + 60)); };
-  const one = function () {
-    const m = /^\s*[+-]?\s*(?:\d+\.?\d*|\.\d+)?\s*(?:(?:true)?(?:pt|pc|in|cm|mm|ex|em|bp|dd|cc|sp|mu)(?![A-Za-z])|fil{1,3}(?![A-Za-z])|\\([A-Za-z@]+))?/.exec(s());
-    if (!m || !/[\d\\]|fil/.test(m[0])) return false;
-    if (m[1] && !_IP_DOCX_REGISTERS[m[1]] && !/^(fill|stretch|z@|p@|dimen\d*|count\d*)$/.test(m[1])) {
-      const head = m[0].slice(0, m[0].indexOf('\\'));
-      if (!/\d/.test(head)) return false;
-      q += head.length; return true;                     // `\kern3pt\hfil`: the number only
-    }
-    q += m[0].length; return true;
-  };
-  const eq = /^\s*=/.exec(s()); if (eq) q += eq[0].length;
-  if (!one()) return k;
-  for (const w of ['plus', 'minus']) { const p = new RegExp('^\\s*' + w + '(?![A-Za-z])').exec(s()); if (p) { const save = q; q += p[0].length; if (!one()) q = save; } }
-  return q;
-}
-/** pifont \ding{n} (ITC Zapf Dingbats code) → Unicode: 33–126 are U+2700 + (n − 32) except these; 161–254 below. */
-const _IP_DING_LOW = { 37: '☎', 42: '☛', 43: '☞', 72: '★', 108: '●', 109: '❍', 110: '■', 115: '▲', 116: '▼', 117: '◆', 119: '◗' };
-function _ipDingChar(n) {
-  if (_IP_DING_LOW[n]) return _IP_DING_LOW[n];
-  if (n >= 33 && n <= 126) return String.fromCodePoint(0x2700 + n - 32);
-  if (n >= 161 && n <= 167) return String.fromCodePoint(0x2761 + n - 161);
-  const tail = { 168: '♣', 169: '♦', 170: '♥', 171: '♠', 212: '➔', 213: '→', 214: '↔', 215: '↕' };
-  if (tail[n]) return tail[n];
-  if (n >= 172 && n <= 181) return String.fromCodePoint(0x2460 + n - 172);
-  if (n >= 182 && n <= 211) return String.fromCodePoint(0x2776 + n - 182);
-  if (n >= 216 && n <= 254 && n !== 240) return String.fromCodePoint(0x2798 + n - 216);
-  return null;
-}
-/** R237 docx mode: xcolor base and common dvipsnames colours (hex). */
-const _IP_XCOLORS = { black: '000000', white: 'FFFFFF', red: 'FF0000', green: '00FF00', blue: '0000FF', cyan: '00FFFF', magenta: 'FF00FF',
-  yellow: 'FFFF00', gray: '808080', grey: '808080', darkgray: '404040', lightgray: 'BFBFBF', brown: 'BF8040', lime: 'BFFF00', olive: '808000',
-  orange: 'FF8000', pink: 'FFBFBF', purple: 'BF0040', teal: '008080', violet: '800080',
-  ForestGreen: '009B55', NavyBlue: '006EB8', RoyalBlue: '0071BC', BrickRed: 'B6321C', Maroon: 'AF3235', OliveGreen: '3C8031', Plum: '92268F',
-  RoyalPurple: '613F99', Orange: 'F58137', Red: 'ED1B23', Blue: '2D2F92', Green: '00A64F', Cyan: '00AEEF', Magenta: 'EC008C', Gray: '949698',
-  Black: '000000', Emerald: '00A99D', Mulberry: 'A93C93', Bittersweet: 'C04F17', Mahogany: 'A9341F', MidnightBlue: '006795', Periwinkle: '7977B8',
-  Cerulean: '00A2E3', ProcessBlue: '00B0F0', SkyBlue: '46C5DD', Turquoise: '00B4CE', TealBlue: '00AEB3', SeaGreen: '3FBC9D', JungleGreen: '00A99A',
-  Goldenrod: 'FFDF42', Dandelion: 'FDBC42', Apricot: 'FBB982', Peach: 'F7965A', Melon: 'F89E7B', YellowOrange: 'FAA21A', BurntOrange: 'F7921D',
-  RedOrange: 'F26035', RubineRed: 'ED017D', WildStrawberry: 'EE2967', Salmon: 'F69289', CarnationPink: 'F282B4', Lavender: 'F49EC4',
-  Thistle: 'D883B7', Orchid: 'AF72B0', DarkOrchid: 'A4538A', Purple: '99479B', Violet: '58429B', CornflowerBlue: '41B0E4', Aquamarine: '00B5BE',
-  PineGreen: '008B72', LimeGreen: '8DC73E', YellowGreen: '98CC70', SpringGreen: 'C6DC67', Sepia: '671800', Brown: '792500', Tan: 'DA9D76',
-  Fuchsia: '8C368C', Rhodamine: 'EF559F', VioletRed: 'EF58A0', Gold: 'FFD700', Silver: 'C0C0C0' };
-/** A colour expression (`red`, `red!50`, `white!80!red`, a \definecolor name) → hex, or null for black / unknown (= default colour). */
-function _ipDocxColor(ctx, model, spec) {
-  if (!ctx.docx.colors) {
-    ctx.docx.colors = {};
-    const re = /\\(definecolor|colorlet)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}\s*(?:\{([^{}]+)\}\s*\{([^{}]+)\}|\{([^{}]+)\})/g; let m;
-    while ((m = re.exec(ctx.src))) {
-      const v = m[1] === 'colorlet' ? _ipDocxColorRaw(ctx, null, (m[5] || m[3] || '').trim()) : _ipDocxColorRaw(ctx, m[3], m[4]);
-      if (v) ctx.docx.colors[m[2].trim()] = v;
-    }
-  }
-  const v = _ipDocxColorRaw(ctx, model, spec);
-  return v && v !== '000000' ? v : null;
-}
-function _ipDocxColorRaw(ctx, model, spec) {
-  spec = String(spec || '').trim();
-  const hex = function (rgb) { return rgb.map(function (x) { return ('0' + Math.max(0, Math.min(255, Math.round(x))).toString(16)).slice(-2); }).join('').toUpperCase(); };
-  const num = spec.split(/\s*,\s*|\s+/).map(Number);
-  if (model) {
-    model = model.trim();
-    if (/^html$/i.test(model) && /^[0-9A-Fa-f]{6}$/.test(spec)) return spec.toUpperCase();
-    if (model === 'rgb' && num.length === 3 && num.every(isFinite)) return hex(num.map(function (x) { return x * 255; }));
-    if (model === 'RGB' && num.length === 3 && num.every(isFinite)) return hex(num);
-    if (model === 'gray' && num.length === 1 && isFinite(num[0])) return hex([num[0] * 255, num[0] * 255, num[0] * 255]);
-    if (model === 'cmyk' && num.length === 4 && num.every(isFinite)) return hex([0, 1, 2].map(function (j) { return 255 * (1 - num[j]) * (1 - num[3]); }));
-    if (model === 'named') return _ipDocxColorRaw(ctx, null, spec);
-    return null;
-  }
-  // xcolor mix expression: c1!p1!c2!p2… (a missing last colour is white)
-  const parts = spec.split('!');
-  const base = function (n) { n = n.trim(); return (ctx.docx.colors && ctx.docx.colors[n]) || _IP_XCOLORS[n] || null; };
-  const toRgb = function (h) { return [0, 2, 4].map(function (j) { return parseInt(h.slice(j, j + 2), 16); }); };
-  let cur = base(parts[0]); if (!cur) return null;
-  let rgb = toRgb(cur);
-  for (let j = 1; j < parts.length; j += 2) {
-    const p = parseFloat(parts[j]); if (!isFinite(p)) return null;
-    const other = parts[j + 1] !== undefined ? base(parts[j + 1]) : 'FFFFFF'; if (!other) return null;
-    const o2 = toRgb(other);
-    rgb = rgb.map(function (x, q) { return x * p / 100 + o2[q] * (1 - p / 100); });
-  }
-  return hex(rgb);
-}
-/** tipa's ASCII shorthand inside \textipa{…} → IPA letters (lower-case letters are themselves). */
-const _IP_TIPA = { A: 'ɑ', B: 'β', C: 'ç', D: 'ð', E: 'ɛ', F: 'ɸ', G: 'ɣ', H: 'ɦ', I: 'ɪ', J: 'ʝ', K: 'ʁ', L: 'ʎ', M: 'ɱ', N: 'ŋ', O: 'ɔ',
-  P: 'ʔ', Q: 'ʕ', R: 'ɾ', S: 'ʃ', T: 'θ', U: 'ʊ', V: 'ʋ', W: 'ɰ', X: 'χ', Y: 'ʏ', Z: 'ʒ', '@': 'ə', '0': 'ʉ', '1': 'ɨ', '2': 'ø', '3': 'ɜ',
-  '4': 'ɥ', '5': 'ɐ', '6': 'ɒ', '7': 'ɤ', '8': 'ɵ', '9': 'ɘ', ':': 'ː', ';': 'ˑ', '"': 'ˈ' };
-/** OT2 / T2 Cyrillic letter commands (\cyra … \cyrya, \CYRA …). */
-const _IP_CYR = { a: 'а', b: 'б', v: 'в', g: 'г', d: 'д', e: 'е', yo: 'ё', zh: 'ж', z: 'з', i: 'и', ishrt: 'й', k: 'к', l: 'л', m: 'м', n: 'н',
-  o: 'о', p: 'п', r: 'р', s: 'с', t: 'т', u: 'у', f: 'ф', h: 'х', c: 'ц', ch: 'ч', sh: 'ш', shch: 'щ', hrdsn: 'ъ', ery: 'ы', sftsn: 'ь',
-  erev: 'э', yu: 'ю', ya: 'я' };
 const _IP_REF_CMDS      = { ref: 1, eqref: 1, pageref: 1, autoref: 1, cref: 1, Cref: 1, nameref: 1, vref: 1 };
 const _IP_CITE_CMDS     = { cite: 1, citep: 1, citet: 1, citeauthor: 1, citeyear: 1, citealp: 1, citealt: 1, textcite: 1, parencite: 1, autocite: 1, footcite: 1, nocite: 1 };
 const _IP_MACRO_CMDS    = { newcommand: 1, renewcommand: 1, providecommand: 1, DeclareRobustCommand: 1, def: 1, DeclareMathOperator: 1, newtheorem: 1,
@@ -4561,105 +4403,23 @@ const _IP_ATTRS = ['b', 'i', 'u', 'strike', 'sup', 'sub', 'href', 'mono', 'color
 
 // ── Entry ────────────────────────────────────────────────────────────────────
 /**
- * @param {string} tex  full .tex source (a fragment without \begin{document} is accepted as a body)
- * @returns {{ ir: object, warnings: object[], stats: object, macros: object, mode: string }}
+ * R299: the shared parse — `.tex` source → { ir, warnings, stats, macros, mode }. `p` is the product's profile (the add-on's
+ * _ipProfileDocs in src/ImportParse.gs; the web converter's in engine/docx/src/tex-parse-word.js):
+ *   flags.optWindow                          how far an optional argument [..] is looked for (_ipReadOptional)
+ *   prePasses: [(src, opts) → src]           on the raw source, in order, before the parse context exists
+ *   init(ctx, src, opts)                     the product's own state on ctx, before the preamble is read
+ *   preamble(ctx, pre, bodyStart, bodyEnd)   after the preamble's macros are read, before environment macros expand
+ *   beforeBody(ctx, bodyStart, bodyEnd)      the trimmed body range, right before it is parsed
+ *   finish(res) → res                        the result, last
+ * A fragment without \begin{document} is accepted as a body.
  */
-function importParseTex(tex, opts) {
+function texParseCore(tex, p, opts) {
   let src = String(tex == null ? '' : tex).replace(/\r\n?/g, '\n');
-  // R222 docx mode (review): the writer's private marker characters cannot come from the user's text
-  if (opts && opts.docx) src = src.replace(/[\uE010-\uE014\x1f]/g, '');
-  _ipOptWindow = opts && opts.docx ? 20000 : Infinity;     // R260j: see _ipReadOptional
-  // R260i docx mode: a `%` TeX reads literally (\url \path \nolinkurl \href's target, \verb \Verb \lstinline \mintinline)
-  // becomes U+E014 for the whole parse — every comment scanner passes it — and `%` again in the result
-  if (opts && opts.docx && src.indexOf('%') >= 0) src = _ipDocxProtectPercent(src);
-  // R269 docx mode: the legacy figure commands of epsfig.sty / psfig.sty / epsf.tex are \includegraphics with their file
-  // as the argument — \epsfig{file=x.pdf,width=3cm}, \psfig{figure=x.eps,height=2cm}, \epsfbox{x.eps}, \epsffile{x.eps}
-  // (1209.0049: 16 PDF figures; they were printed as red commands). Same line breaks.
-  _ipLegacyFig = [];
-  if (opts && opts.docx && /\\(?:epsfig|psfig|epsfbox|epsffile)\b/.test(src)) src = _ipDocxLegacyFigures(src);
-  // R232 docx mode: the cases package's numcases / subnumcases ({LHS} then rows `value & condition`) \u2192 an equation
-  // holding LHS and a cases block. Unnumbered when every row has \nonumber (2001.00134: 21 environments, 71 of 72
-  // rows); otherwise one number. Rewritten in place without adding or removing line breaks (source lines stay).
-  if (opts && opts.docx && /\\begin\s*\{(?:sub)?numcases\}/.test(src)) {
-    src = src.replace(/\\begin\s*\{((?:sub)?numcases)\}(\s*)\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}([\s\S]*?)\\end\s*\{\1\}/g, function (m, env, sp, lhs, body) {
-      // rows split at top-level \\ only (a \\ inside a subarray / substack / braces is not a row; 2001.00134 line 609)
-      const rows = []; let cur = '', dep = 0;
-      for (let z = 0; z < body.length; z++) {
-        const ch = body[z];
-        if (ch === '\\' && body[z + 1] === '\\' && dep === 0) { rows.push(cur); cur = ''; z++; continue; }
-        if (ch === '\\' && /^\\begin\b/.test(body.slice(z, z + 6))) dep++;
-        else if (ch === '\\' && /^\\end\b/.test(body.slice(z, z + 4))) dep--;
-        else if (ch === '\\') { cur += ch + (body[z + 1] || ''); z++; continue; }
-        else if (ch === '{') dep++;
-        else if (ch === '}') dep--;
-        cur += ch;
-      }
-      rows.push(cur);
-      for (let z = rows.length - 1; z >= 0; z--) if (!rows[z].trim()) rows.splice(z, 1);
-      // R242 S1 (R243, 1309.0229 .aux): cases.sty numbers EVERY row (subnumcases: 1a, 1b …), \nonumber per row as in align.
-      // Written as align rows — the first carries LHS and the brace, values and conditions in their own columns — so each
-      // row keeps its number and its \label. The source's line breaks stay (rows are joined on their own \\).
-      // every row \nonumber: one unnumbered equation with a cases block, as before (R232, 2001.00134) — no numbers to keep
-      if (rows.length > 0 && rows.every(function (r) { return /\\(?:nonumber|notag)\b/.test(r); }))
-        return '\\begin{equation*}' + sp + lhs + '\\begin{cases}' + body.replace(/\\(?:nonumber|notag)\b/g, '') + '\\end{cases}\\end{equation*}';
-      const cell = function (r) { let d = 0; for (let z = 0; z < r.length; z++) { const ch = r[z]; if (ch === '\\') { z++; continue; } if (ch === '{') d++; else if (ch === '}') d--; else if (ch === '&' && d === 0) return [r.slice(0, z), r.slice(z + 1)]; } return [r, '']; };
-      const out = rows.map(function (r, k) {
-        const vc = cell(r), cond = vc[1].trim() ? '\\text{' + vc[1].trim() + '}' : '';   // cases.sty: the condition is text
-        return (k === 0 ? lhs + '\\lbrace\\; ' : '') + '&' + vc[0] + (vc[1] ? '&&\\quad ' + cond : '');
-      });
-      const inner = '\\begin{align}' + sp + out.join('\\\\') + '\\end{align}';
-      return env === 'subnumcases' ? '\\begin{subequations}' + inner + '\\end{subequations}' : inner;
-    });
-  }
+  _ipOptWindow = p.flags.optWindow;                  // R260j: see _ipReadOptional
+  p.prePasses.forEach(function (f) { src = f(src, opts); });
   const ctx = _ipNewCtx(src);
-  // R209 docx mode (web .tex → .docx, opt-in): labels, theorem counters, ref/cite commands, bibliography items and
-  // captions are kept as markers for the docx writer. Without opts.docx the result is unchanged (the add-on path).
-  if (opts && opts.docx) {
-    ctx.docx = { thm: Object.create(null), counters: Object.create(null) };   // R260b: keyed by the user's names
-    ctx.docx.pageCmds = opts.pageCmds || null;     // R260l: commands an uploaded .cls / .sty defines as a page (→ file name)
-    // user counters: \the<name> of these becomes a number marker (R210, 2501.01315's \refstepcounter{propo} … \thepropo)
-    const nc = /\\newcounter\s*\{([^}]+)\}/g; let m;
-    while ((m = nc.exec(src))) ctx.docx.counters[m[1].trim()] = true;
-    // R260 D-2: the front matter is collected — every \author, \affil / \affiliation, \ead — and written at \maketitle
-    // (_ipDocxFrontLines). elsarticle's \cortext[k] / \fntext[k] are found here, so \corref{k} / \fnref{k} in an author
-    // places the note at the author's name.
-    const liveSrc = src.replace(/(^|[^\\])%[^\n]*/g, function (x, a) { return a + ' '.repeat(x.length - a.length); });
-    // \author adds an author only where the class or package says so (authblk, revtex, AMS, elsarticle, imsart, acmart,
-    // aastex, achemso, pnas, sn-jnl …); in article / report / book the last \author wins, as in LaTeX (1901.00491 has a
-    // stray \author{Authors} before the real one)
-    const dcls = (/\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*([^}\s]+)\s*\}/.exec(liveSrc) || [])[1] || '';
-    ctx.lwStack = [];                                   // R260 item 7: the \linewidth of the enclosing subfigure / minipage
-    ctx.front = { authors: [], affils: [], emails: [], notes: {}, at: -1,
-      els: /^(elsarticle|cas-sc|cas-dc)$/.test(dcls),    // older elsarticle: \address[a]{…} = affiliation
-      // (a paper that redefines \author itself — amsart internals copied into 2006.00657 — keeps the last-wins rule)
-      many: !/\\(?:(?:re|provide)?newcommand\*?\s*\{?\s*|[gex]?def\s*)\\author(?![A-Za-z@])/.test(liveSrc) && (/\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bauthblk\b/.test(liveSrc) ||
-        /^(revtex\d*(-\d)?|aps|aip|ams(art|proc|book)|proc-l|elsarticle|cas-sc|cas-dc|imsart|arximspdf|acmart|aastex\d*|achemso|pnas-new|pnas|sn-jnl|quantumarticle|iopart)$/i.test(dcls)) };
-    const nr = /\\(cortext|fntext)\s*\[([^\]]*)\]\s*(?=\{)/g;
-    while ((m = nr.exec(liveSrc))) { const g = _ipReadGroup(src, nr.lastIndex, src.length); if (g) ctx.front.notes[m[1] + ':' + m[2].trim()] = { g: g, used: false }; }
-    // R222: algorithm2e bodies (_ipDocxAlgo2e) — package options and the user's keywords (\SetKwFor{Name}{for}{do}{end} …)
-    const clean = src.replace(/(^|[^\\])%[^\n]*/g, '$1');
-    const a2 = /\\usepackage\s*(?:\[([^\]]*)\])?\s*\{[^}]*\balgorithm2e\b[^}]*\}/.exec(clean);
-    if (a2) {
-      const op = (a2[1] || '').split(',').map(function (x) { return x.trim(); });
-      const a = ctx.docx.a2e = { linesnumbered: op.indexOf('linesnumbered') >= 0, noend: op.indexOf('noend') >= 0, kw2: {}, kw1: {}, rep: {}, input: {}, fn: {}, kwd: {}, plain: {} };
-      const kw = /\\(SetKwFor|SetKwIF|SetKwSwitch|SetKwBlock|SetKwRepeat|SetKwInput|SetKwInOut|SetKwFunction|SetKwProg|SetKw|SetKwData|SetKwArray)\s*(?=\{)/g;
-      const txt = function (x) { return String(x || '').replace(/\\_/g, '_').replace(/\\[A-Za-z]+\s*/g, '').replace(/[{}]/g, '').trim(); };
-      while ((m = kw.exec(clean))) {
-        const g = []; let q = m.index + m[0].length;
-        for (let x = 0; x < 8; x++) { const r = _ipReadGroup(clean, q, clean.length); if (!r) break; g.push(r.body); q = r.end; }
-        const n = (g[0] || '').trim(); if (!/^[A-Za-z]+$/.test(n)) continue;
-        if (m[1] === 'SetKwFor') a.kw2[n] = txt(g[1]) + '|' + txt(g[2]);
-        else if (m[1] === 'SetKwIF') { a.kw2[n] = txt(g[3]) + '|' + txt(g[4]); if (/^[A-Za-z]+$/.test(g[1] || '')) a.kw2[g[1]] = txt(g[5]) + '|' + txt(g[4]); if (/^[A-Za-z]+$/.test(g[2] || '')) a.kw1[g[2]] = txt(g[6]); }
-        else if (m[1] === 'SetKwSwitch') a.kw2[n] = txt(g[4]) + '|' + txt(g[5]);
-        else if (m[1] === 'SetKwBlock') a.kw1[n] = txt(g[1]);
-        else if (m[1] === 'SetKwRepeat') a.rep[n] = txt(g[1]) + '|' + txt(g[2]);
-        else if (m[1] === 'SetKwInput' || m[1] === 'SetKwInOut') a.input[n] = txt(g[1]);
-        else if (m[1] === 'SetKwFunction' || m[1] === 'SetKwArray') a.fn[n] = txt(g[1]);
-        else if (m[1] === 'SetKw') a.kwd[n] = txt(g[1]);
-        else if (m[1] === 'SetKwData') a.plain[n] = txt(g[1]);
-      }
-    }
-  }
+  ctx.p = p;
+  p.init(ctx, src, opts);
 
   const doc = _ipFindEnv(src, 'document', 0, src.length);
   let preEnd = 0, bodyStart = 0, bodyEnd = src.length;
@@ -4669,11 +4429,7 @@ function importParseTex(tex, opts) {
     if (after) ctx.warn('after_end_document', { n: after.length }, _ipLine(ctx, doc.end));
     _ipScanPreamble(ctx, 0, preEnd);
     _ipV20Macros(ctx, src.slice(0, preEnd));
-    if (ctx.docx) _ipDocxClassTheorems(ctx, src.slice(0, preEnd));
-    if (ctx.docx) _ipDocxBlankIffalse(ctx, bodyStart, bodyEnd);
-    // R210 docx mode: the cross-reference commands keep their meaning — a preamble \renewcommand{\label} (zref wrappers,
-    // 2501.01315) would hide every label from the writer
-    if (ctx.docx) ['label', 'ref', 'eqref', 'pageref', 'cite', 'autoref', 'cref', 'Cref'].forEach(function (n) { delete ctx.macros.zero[n]; delete ctx.macros.args[n]; });
+    p.preamble(ctx, src.slice(0, preEnd), bodyStart, bodyEnd);
     const grown = _ipExpandEnvMacros(ctx, bodyStart, bodyEnd);
     if (grown) bodyEnd += grown;
   }
@@ -4681,154 +4437,9 @@ function importParseTex(tex, opts) {
   const body = ctx.src;                              // _ipExpandEnvMacros may have rewritten it
   while (bodyStart < bodyEnd && /\s/.test(body[bodyStart])) bodyStart++;
   while (bodyEnd > bodyStart && /\s/.test(body[bodyEnd - 1])) bodyEnd--;
-  if (ctx.docx) ctx.docxTopEnd = bodyEnd;           // R260q: a spacing command counts at the document's own level only
+  p.beforeBody(ctx, bodyStart, bodyEnd);
   _ipParseBlocks(ctx, ctx.blocks, bodyStart, bodyEnd, { nesting: 0, align: null });
-  return ctx.docx ? _ipDocxRestorePercent(_ipFinish(ctx)) : _ipFinish(ctx);
-}
-
-/**
- * R269: \epsfig{file=…,opts} / \psfig{figure=…,opts} → \includegraphics[opts]{…}; \epsfbox{…} / \epsffile{…} → \includegraphics{…}.
- * R269b S6: not inside what TeX reads literally (a comment, verbatim / lstlisting, \verb-like and \url-like arguments: the
- * shared scanner _ipDocxLiteralSpans). N6: \epsfxsize=<dim> / \epsfysize=<dim> right before \epsfbox is its width / height.
- * N5: each rewrite carries its index (lfxlegacy=N, an option no reader uses) — the original is found by it, not by text.
- * One pass over the source, so the offsets the spans name stay true.
- */
-const _IP_LEGACY_FIG_RE = /\\(epsfig|psfig)\s*\{((?:[^{}]|\{[^{}]*\})*)\}|(?:\\epsf([xy])size\s*=?\s*([-+]?(?:\d+\.?\d*|\.\d+)?\s*(?:\\[A-Za-z]+|pt|bp|mm|cm|in|pc|dd|cc|sp|em|ex))\s*)?\\epsf(?:box|file)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}/g;
-function _ipDocxLegacyFigures(src) {
-  const spans = _ipDocxLiteralSpans(src);
-  let si = 0;
-  const literal = function (at) {                       // spans are in source order and do not overlap; matches come in order
-    while (si < spans.length && spans[si].b <= at) si++;
-    return si < spans.length && spans[si].a <= at;
-  };
-  return src.replace(_IP_LEGACY_FIG_RE, function (m, cmd, body, xy, dim, boxFile, at) {
-    if (literal(at)) return m;
-    if (cmd) {
-      const parts = [], keep = []; let cur = '', dep = 0;
-      for (let i = 0; i < body.length; i++) {
-        const ch = body[i];
-        if (ch === '{') dep++; else if (ch === '}') dep--;
-        if (ch === ',' && dep === 0) { parts.push(cur); cur = ''; continue; }
-        cur += ch;
-      }
-      parts.push(cur);
-      let file = null;
-      parts.forEach(function (p) {
-        const kv = /^\s*(file|figure)\s*=\s*([\s\S]*?)\s*$/.exec(p);
-        if (kv && file === null) file = kv[2].replace(/^\{([\s\S]*)\}$/, '$1');
-        else if (p.trim()) keep.push(p);
-      });
-      if (!file) return m;
-      return _ipLegacyOut(m, keep.join(','), file);
-    }
-    return _ipLegacyOut(m, xy ? (xy === 'x' ? 'width=' : 'height=') + dim.trim() : '', boxFile.trim());
-  });
-}
-/**
- * The \includegraphics for a legacy call `m`: `[lfxlegacy=N,` + its options, the line breaks it loses inside the [ ] (whitespace
- * there is nothing — every later line number stays). The original is kept by N: text kept as written (a picture
- * environment, 1701.00390) shows what the author wrote (_ipDocxKeptSource).
- */
-function _ipLegacyOut(m, opts, file) {
-  const n = _ipLegacyFig.length;
-  const nl = function (x) { return (x.match(/\n/g) || []).length; };
-  const head = '\\includegraphics[lfxlegacy=' + n + (opts ? ',' + opts : '');
-  let out = head + ']{' + file + '}';
-  const lost = nl(m) - nl(out);
-  if (lost > 0) out = head + new Array(lost + 1).join('\n') + ']{' + file + '}';
-  _ipLegacyFig.push({ rew: out, orig: m });
-  return out;
-}
-let _ipLegacyFig = [];
-
-/**
- * R260i docx mode: `\url{http://a.com/x%20y}` in running text was cut at the `%` (read as a comment: "x%20y} end", the
- * rest of the line lost). Inside the arguments TeX reads verbatim — the same set as R260h's kept-source scanner
- * (`_ipDocxKeptSource`) — each `%` becomes U+E014 (one character for one: offsets and lines stay). Real comments are
- * skipped whole (a commented-out \url stays a comment); verbatim-like environments are left as they are.
- */
-function _ipDocxProtectPercent(src) {
-  let out = '', last = 0;
-  // an escaped `\%` stays as written (the URL reader turns it into % itself: 2301.01515 `10.1177\%2F\u2026`); `\\%` is a % after a `\\`
-  _ipDocxLiteralSpans(src).forEach(function (sp) {
-    if (sp.kind !== 'verb' && sp.kind !== 'url') return;
-    const t = src.slice(sp.a, sp.b); if (t.indexOf('%') < 0) return;
-    out += src.slice(last, sp.a) + t.replace(/(\\*)%/g, function (m, bs) { return bs.length % 2 ? m : bs + '\uE014'; }); last = sp.b;
-  });
-  return out + src.slice(last);
-}
-
-/**
- * R269b (from R260i's scanner): the stretches TeX reads literally, in source order, never overlapping —
- * { a, b, kind }: 'comment' (% to the line end), 'env' (a verbatim-like environment, begin to end), 'verb' (the argument of
- * \verb \Verb \lstinline \mintinline …, any delimiter or {…}), 'url' (the {…} of \url \path \href \nolinkurl).
- */
-function _ipDocxLiteralSpans(src) {
-  const n = src.length, spans = [];
-  let i = 0;
-  const groupEnd = function (k) {            // s[k] === '{' → after its matching '}' within 4000 characters, or -1
-    let d = 0;
-    for (let q = k; q < n && q < k + 4000; q++) { if (src[q] === '{') d++; else if (src[q] === '}' && --d === 0) return q + 1; }
-    return -1;
-  };
-  // R260j: `ch` in src[from …] within `lim` characters (and before the line ends with `line`), or -1 — bounded, so a repeated
-  // `\lstinline[` with no `]` (or `\verb|` with no closing `|`) does not rescan to the end each time (260 KB: 5 s)
-  const findIn = function (ch, from, lim, line) {
-    for (let q = from; q < n && q < from + lim; q++) { if (src[q] === ch) return q; if (line && src[q] === '\n') return -1; }
-    return -1;
-  };
-  while (i < n) {
-    const c = src[i];
-    if (c === '%') { const e = src.indexOf('\n', i), end = e < 0 ? n : e; spans.push({ a: i, b: end, kind: 'comment' }); i = end; continue; }
-    if (c !== '\\') { i++; continue; }
-    let j = i + 1;
-    while (j < n && /[A-Za-z]/.test(src[j])) j++;
-    if (j === i + 1) { i += 2; continue; }
-    const name = src.slice(i + 1, j);
-    let k = j;
-    if (name === 'begin') {
-      const m = /^\s*\{([A-Za-z@]+\*?)\}/.exec(src.slice(j, j + 60));
-      if (m && _ipHas(_IP_DOCX_VERB_ENVS, m[1])) {
-        const close = '\\end{' + m[1] + '}', e = src.indexOf(close, j), end = e < 0 ? n : e + close.length;
-        spans.push({ a: i, b: end, kind: 'env' }); i = end; continue;
-      }
-    } else if (_ipHas(_IP_DOCX_VERB_CMDS, name)) {
-      if (src[k] === '*') k++;
-      while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
-      if (src[k] === '[') { const e = findIn(']', k + 1, 400); if (e > 0) k = e + 1; }
-      if (name === 'mintinline' && src[k] === '{') { const e = groupEnd(k); if (e < 0) { i = j; continue; } k = e; }
-      if (src[k] === '{') { const e = groupEnd(k); if (e > 0) { spans.push({ a: k, b: e, kind: 'verb' }); i = e; continue; } }
-      else if (k < n && !/[\sA-Za-z]/.test(src[k])) {
-        const e = findIn(src[k], k + 1, 4000, true);                             // \verb ends on its line
-        if (e > 0) { spans.push({ a: k, b: e + 1, kind: 'verb' }); i = e + 1; continue; }
-      }
-    } else if (_ipHas(_IP_DOCX_URL_CMDS, name)) {
-      while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
-      if (src[k] === '{') { const e = groupEnd(k); if (e > 0) { spans.push({ a: k, b: e, kind: 'url' }); i = e; continue; } }
-    }
-    i = j;
-  }
-  return spans;
-}
-
-/**
- * R260i: U+E014 back to `%` in every string of the parse result.
- * R260j: in math source (`latex`) it comes back as `\%` — the math engine reads `%` as a comment ($\text{\url{x%y}}$ lost the
- * URL) and its `\url` / `\href` reader turns `\%` into `%` itself.
- */
-function _ipDocxRestorePercent(res) {
-  const seen = new Set();
-  (function walk(x) {
-    if (!x || typeof x !== 'object' || seen.has(x)) return;
-    seen.add(x);
-    for (const key in x) {
-      if (!Object.prototype.hasOwnProperty.call(x, key)) continue;
-      const v = x[key];
-      if (typeof v === 'string') { if (v.indexOf('\uE014') >= 0) x[key] = v.replace(/\uE014/g, key === 'latex' ? '\\%' : '%'); }
-      else if (v && typeof v === 'object') walk(v);
-    }
-  })(res);
-  return res;
+  return p.finish(_ipFinish(ctx));
 }
 
 /**
@@ -4865,11 +4476,11 @@ function _ipExpandEnvMacros(ctx, bodyStart, bodyEnd) {
   Object.keys(ctx.macros.zero).forEach(function (n) { if (isEnv(ctx.macros.zero[n])) { zero[n] = true; any = true; } });
   Object.keys(ctx.macros.args).forEach(function (n) {
     const d = ctx.macros.args[n];
-    if (d.delimited && !(ctx.docx && d.paramText)) return;
+    if (d.delimited && !(ctx.p.flags.delimitedDefs && d.paramText)) return;
     if (d.delimited) { args[n] = true; any = true; return; }   // R242 B2: `\be … \ee` spans environments — expand at this level
     // R222 docx mode: a macro that throws an argument away (`\newcommand{\tempout}[1]{{}}`, 2501.00718: 43 calls around
     // whole examples) is expanded here too — else the block parser still reads the environments inside it
-    const drops = !!ctx.docx && d.nArgs > 0 && (function () { for (let a = 1; a <= d.nArgs; a++) if (d.body.indexOf('#' + a) < 0) return true; return false; })();
+    const drops = !!ctx.p.flags.dropArgMacros && d.nArgs > 0 && (function () { for (let a = 1; a <= d.nArgs; a++) if (d.body.indexOf('#' + a) < 0) return true; return false; })();
     if (isEnv(d.body) || drops) args[n] = true; else longArgs[n] = true;
     any = true;
   });
@@ -5005,42 +4616,6 @@ function _ipGroupEnd(src, i, end) {
   return end;
 }
 
-/**
- * R260h: the group at src[i] (after spaces) closes before `end` — an unclosed one runs to `end` in _ipGroupEnd.
- * R260i (re-review): one brace-matching table per source (same tokens: `\x` skipped, `%` to the line end), so many unclosed
- * `\blfootnote{` do not each rescan to the end of the document (280 KB: 5.6 s).
- */
-let _ipBraceTable = { src: null, close: null };
-function _ipGroupCloses(src, i, end) {
-  let k = i;
-  while (k < end && (src[k] === ' ' || src[k] === '\t')) k++;
-  if (src[k] !== '{') return false;
-  if (_ipBraceTable.src !== src) {
-    const close = new Map(), stack = [];              // '{' offset → its '}' offset, or -1 when it never closes
-    for (let q = 0; q < src.length; q++) {
-      const ch = src[q];
-      if (ch === '\\') { q++; continue; }
-      if (ch === '%') { while (q < src.length && src[q] !== '\n') q++; continue; }
-      if (ch === '{') stack.push(q);
-      else if (ch === '}' && stack.length) close.set(stack.pop(), q);
-    }
-    for (let q = 0; q < stack.length; q++) close.set(stack[q], -1);
-    _ipBraceTable = { src: src, close: close };
-  }
-  const c = _ipBraceTable.close.get(k);
-  if (c !== undefined) return c >= 0 && c < end;
-  // a brace the table could not see (inside what reads as a comment from the start of the source): scan as before
-  let depth = 0;
-  for (; k < end; k++) {
-    const ch = src[k];
-    if (ch === '\\') { k++; continue; }
-    if (ch === '%') { while (k < end && src[k] !== '\n') k++; continue; }
-    if (ch === '{') depth++;
-    else if (ch === '}' && --depth === 0) return true;
-  }
-  return false;
-}
-
 /** True when the group at src[i] is 72 or 73 — the two \ding numbers Export v15 writes (★ ☆). */
 function _ipDingOurs(src, i, end) {
   const g = _ipReadGroup(src, i, end);
@@ -5127,22 +4702,10 @@ function _ipOptNextBreak(breaks, k) {
   while (lo < hi) { const mid = (lo + hi) >> 1; if (breaks[mid] > k) hi = mid; else lo = mid + 1; }
   return lo < breaks.length ? breaks[lo] : Infinity;
 }
-
-/**
- * R260b docx mode: a width written against \linewidth inside an environment that set the line width → the same width
- * against that environment's own unit ("0.5\linewidth" in "0.4\textwidth" → "0.2\textwidth", in "6cm" → "3cm").
- */
-function _ipDocxNestLw(spec, parent) {
-  const m = /^([\d.]*)\s*\\linewidth(?![A-Za-z])\s*$/.exec(spec);
-  const p = parent && /^([\d.]*)\s*(\\(?:textwidth|columnwidth|hsize)|cm|mm|in|pt|bp)\s*$/.exec(parent);
-  if (!m || !p) return spec;
-  const f = m[1] === '' ? 1 : parseFloat(m[1]), pf = p[1] === '' ? 1 : parseFloat(p[1]);
-  return f > 0 && pf > 0 ? String(+(f * pf).toFixed(6)) + p[2] : spec;
-}
 /** R260 docx mode: \includegraphics[…]⏎{file} — the file argument on the next line (1801.00384, 2406.00245) is read too. */
 function _ipGraphicsEnd(ctx, src, i, end) {
   let k = _ipSkipArgs(src, i, end, 2);
-  if (ctx.docx && src[k - 1] !== '}') {
+  if (ctx.p.flags.graphicsNextLine && src[k - 1] !== '}') {
     let q = k;   // blanks, line ends and whole comment lines (not a blank line: that ends the paragraph)
     for (;;) {
       if (q < end && src[q] === '%') { while (q < end && src[q] !== '\n') q++; continue; }
@@ -5410,17 +4973,6 @@ function _ipScanPreamble(ctx, start, end) {
   }
 }
 
-/** `\begin{filecontents*}[overwrite]{refs.bib}` body → ctx.bib (the first .bib wins; the option is ignored). */
-function _ipHarvestBib(ctx, bodyStart, bodyEnd) {
-  const src = ctx.src;
-  let s = bodyStart;
-  const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end;
-  const g = _ipReadGroup(src, s, bodyEnd);
-  if (!g || !/\.bib\s*$/i.test(g.body)) { ctx.stats.preambleOther++; return; }
-  const body = src.slice(g.end, bodyEnd).replace(/^\n+/, '').replace(/\s+$/, '');
-  if (ctx.bib === null) ctx.bib = body;
-}
-
 /**
  * Commands that mean the same in the preamble and in the body: \documentclass,
  * \usepackage, \title, \author, \date, macro definitions, bibliography frame.
@@ -5428,12 +4980,7 @@ function _ipHarvestBib(ctx, bodyStart, bodyEnd) {
  */
 function _ipHandleSharedCommand(ctx, cw, i, end) {
   const src = ctx.src;
-  // R222 docx mode: a short name for a definition command (`\newcommand\nc{\newcommand}`, 1601.00163: every lemma is
-  // `\nc{\lem}[2]{\begin{lemma}\label{lem:#1} #2\end{lemma}}`) defines like the command it stands for
-  if (ctx.docx && _ipHas(ctx.macros.zero, cw.word)) {
-    const al = /^\s*\\((?:re|provide)?newcommand|def|gdef|DeclareRobustCommand)\s*$/.exec(ctx.macros.zero[cw.word]);
-    if (al) cw = Object.assign({}, cw, { word: al[1] });
-  }
+  if (ctx.p.definerAlias) cw = ctx.p.definerAlias(ctx, cw);   // R222: a short name for a definition command (Word)
   const w = cw.word;
   if (w === 'documentclass') { return _ipSkipArgs(src, cw.next, end, 2); }
   if (w === 'usepackage' || w === 'RequirePackage') {
@@ -5466,33 +5013,10 @@ function _ipHandleSharedCommand(ctx, cw, i, end) {
     const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 });
     if (w === 'title') ctx.title = { runs: runs, line: _ipLine(ctx, i) };
     else ctx[w] = runs;
-    // R260 D-2: every \author is kept (authblk / elsarticle / revtex give one per author; the last one used to win)
-    if (w === 'author' && ctx.front && !ctx.madeTitle) {
-      if (!ctx.front.many) ctx.front.authors.length = 0;
-      ctx.front.authors.push({ mark: o ? o.body.trim() : '', runs: runs });
-    }
+    if (w === 'author' && ctx.p.author) ctx.p.author(ctx, o, runs);   // R260 D-2: every \author kept (Word)
     return g.end;
   }
-  // R260l docx mode: \advisor{…} and its siblings — a line of the title block (the class's own title page is not made)
-  if (_ipDocxThesisMeta(ctx, w, cw.next, end)) {
-    let k = cw.next;
-    const o = _ipReadOptional(src, k, end); if (o) k = o.end;
-    const g = _ipReadGroup(src, k, end);
-    if (g && g.body.trim()) {
-      // R260l F5: \prevdegrees{B.S. … \\ S.M. …} keeps its line breaks (paragraph mode; a heading would join them)
-      let runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: _IP_DOCX_THESIS_META[w] === '-' ? 'para' : 'heading', depth: 0 }), q = g.end;
-      // mitthesis \supervisor{Isaac L. Chuang}{Professor of Physics}: a second argument on the same line is the title
-      const g2 = /^[ \t]*\{/.test(src.slice(q, q + 20)) ? _ipReadGroup(src, q, end) : null;
-      // (R260l F5b: kept apart — mitthesis prints name and title as two lines of a right-aligned block)
-      let runs2 = null;
-      if (g2 && g2.body.trim()) { runs2 = _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'heading', depth: 0 }); q = g2.end; }
-      (ctx.thesisMeta = ctx.thesisMeta || []).push({ cmd: w, runs: runs, runs2: runs2 });
-      ctx.warn('thesis_meta', { cmd: w }, _ipLine(ctx, i));
-      return q;
-    }
-  }
-  { const q = _ipDocxLengthCmd(ctx, w, src, cw.next, end); if (q >= 0) return q; }
-  if (ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, cw.next, end); if (fc >= 0) return fc; }
+  { const q = ctx.p.sharedCmd ? ctx.p.sharedCmd(ctx, cw, w, i, end) : undefined; if (q !== undefined) return q; }   // R260l / R260 D-2: Word title-block lines, lengths, front matter
   if (_IP_MACRO_CMDS[w]) return _ipDefineMacro(ctx, cw, i, end);
   // a user's own name for a definer — `\newcommand{\nc}{\newcommand}` or `\let\nc\newcommand` (R70 #3, 2201.00085)
   if (_ipHas(ctx.macroDefiners, w)) return _ipDefineMacro(ctx, { word: ctx.macroDefiners[w], next: cw.next, starred: cw.starred, wordEnd: cw.wordEnd }, i, end);
@@ -5534,7 +5058,7 @@ function _ipDefineMacro(ctx, cw, i, end) {
     ctx.theoremEnvs[env] = g2.body.trim();
     ctx.theoremNumbering = ctx.theoremNumbering || {};
     ctx.theoremNumbering[env] = (cw.starred || o2) ? null : (o ? o.body.trim() : env);
-    if (ctx.docx) ctx.docx.thm[env] = { counter: cw.starred ? null : (o ? o.body.trim() : env), within: o2 ? o2.body.trim() : null };
+    if (ctx.p.theoremDefined) ctx.p.theoremDefined(ctx, env, cw.starred ? null : (o ? o.body.trim() : env), o2 ? o2.body.trim() : null);
     return k;
   }
   if (w === 'DeclareSymbolFont') {
@@ -5774,50 +5298,6 @@ function _ipReadMacroArgs(s, p, end, def) {
 }
 
 /**
- * R242 B2 (docx mode): arguments of a `\def` with delimited parameters, read as TeX does — `\def\be#1\ee{…}` takes
- * everything up to the first `\ee` outside braces (2206.00495: 63 equations were printed as LaTeX text). The parameter
- * text is literal tokens (a prefix that must follow the name) and `#n`, each followed by its delimiter; a `#n` with no
- * delimiter is an ordinary argument. A delimited argument that is exactly one `{group}` loses its braces.
- * @returns {{ args: string[], end: number } | null}  null = a prefix or delimiter is not there
- */
-function _ipReadDelimitedArgs(s, p, end, paramText) {
-  const parts = paramText.split(/#[1-9]/);          // parts[0] = prefix, parts[n] = delimiter after #n
-  const tokRe = function (lit) {                     // literal tokens → sticky regex (blank runs = any blanks; a control word must end)
-    const t = lit.trim(); if (!t) return null;
-    let src = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
-    if (/\\[A-Za-z]+$/.test(t)) src += '(?![A-Za-z])';
-    return new RegExp(src, 'y');
-  };
-  const pre = tokRe(parts[0]);
-  if (pre) { while (p < end && /[ \t]/.test(s[p])) p++; pre.lastIndex = p; if (!pre.test(s)) return null; p = pre.lastIndex; }
-  const args = [];
-  for (let a = 1; a < parts.length; a++) {
-    const del = tokRe(parts[a]);
-    if (!del) {                                      // undelimited: a group or one token after blanks
-      const r = _ipReadMacroArgs(s, p, end, { nArgs: 1, optDefault: null });
-      if (!r) return null; args.push(r.args[0]); p = r.end; continue;
-    }
-    let d = 0, q = p, found = -1;
-    for (; q < end; q++) {
-      const c = s[q];
-      if (c === '\\') {
-        if (d === 0) { del.lastIndex = q; if (del.test(s)) { found = q; break; } }
-        q++; continue;
-      }
-      if (c === '{') d++;
-      else if (c === '}') { if (d === 0) return null; d--; }
-      else if (d === 0 && c !== '\\') { del.lastIndex = q; if (del.test(s)) { found = q; break; } }
-    }
-    if (found < 0) return null;
-    let arg = s.slice(p, found);
-    const g = /^\{/.test(arg) ? _ipReadGroup(arg, 0, arg.length) : null;
-    if (g && g.end === arg.length) arg = g.body;
-    args.push(arg); p = del.lastIndex;
-  }
-  return { args: args, end: p };
-}
-
-/**
  * One use of a parameterised macro: `\name` + its arguments at s[wordEnd…) →
  * { text, end } with `#1…#9` substituted (`##` → `#`), or null after a once-per-name
  * macro_not_expanded with the reason (delimited parameters / missing argument).
@@ -5825,7 +5305,7 @@ function _ipReadDelimitedArgs(s, p, end, paramText) {
  */
 function _ipExpandArgMacro(ctx, name, s, wordEnd, end, line) {
   const def = ctx.macros.args[name];
-  if (def.delimited && !(ctx.docx && def.paramText)) { _ipMacroFailed(ctx, name, 'its \\def has delimited parameters', line); return null; }
+  if (def.delimited && !(ctx.p.flags.delimitedDefs && def.paramText)) { _ipMacroFailed(ctx, name, 'its \\def has delimited parameters', line); return null; }
   let body = def.body;
   if (def.starBody && s[wordEnd] === '*') { body = def.starBody; wordEnd++; }   // \DeclarePairedDelimiter: \ceil*{x} scales
   else if (def.paired) {
@@ -5852,30 +5332,7 @@ function _ipExpandArgMacro(ctx, name, s, wordEnd, end, line) {
     const lead = (_ipEndsWithControlWord(_ipTail(whole, offset)) && /^[A-Za-z]/.test(arg)) ? ' ' : '';
     return lead + arg + ((_ipEndsWithControlWord(arg) && /[A-Za-z]/.test(whole.charAt(offset + m.length))) ? ' ' : '');
   });
-  return { text: ctx.docx ? _ipResolveIfthenelse(text) : text, end: r.end };
-}
-
-/**
- * R242 B5 (docx mode): `\ifthenelse{\equal{a}{b}}{yes}{no}` (also `\isempty{a}`) whose test became plain text when the
- * macro's arguments were put in is replaced by the branch TeX takes — before display math is taken out, so only one of
- * `\Eq{*}{…}`'s two equations exists (1806.00230: both were written, the count drifted, `\equal` was printed).
- */
-function _ipResolveIfthenelse(text) {
-  // between arguments TeX skips blanks and one line end (a blank line would be \par)
-  const grp = function (k) { const m = /^[ \t]*(?:\r?\n[ \t]*)?/.exec(text.slice(k, k + 200)); return _ipReadGroup(text, k + m[0].length, text.length); };
-  let out = '', i = 0, p;
-  while ((p = text.indexOf('\\ifthenelse', i)) >= 0) {
-    const k = p + 11;
-    if (/[A-Za-z]/.test(text.charAt(k))) { out += text.slice(i, k); i = k; continue; }
-    const g1 = grp(k), g2 = g1 && grp(g1.end), g3 = g2 && grp(g2.end);
-    const eq = g3 && /^\s*\\equal\s*\{([^{}\\]*)\}\s*\{([^{}\\]*)\}\s*$/.exec(g1.body);
-    const em = g3 && !eq && /^\s*\\isempty\s*\{([^{}\\]*)\}\s*$/.exec(g1.body);
-    if (!eq && !em) { out += text.slice(i, k); i = k; continue; }
-    const yes = eq ? eq[1].trim() === eq[2].trim() : em[1].trim() === '';
-    out += text.slice(i, p) + (yes ? g2.body : g3.body);
-    i = g3.end;
-  }
-  return out + text.slice(i);
+  return { text: ctx.p.text.argMacroText(text), end: r.end };
 }
 
 /**
@@ -6108,13 +5565,7 @@ function _ipMathGraphics(ctx, s, line) {
 function _ipMathRefs(ctx, s) {
   if (!/\\(?:ref|eqref|cref|Cref|autoref|pageref|nameref|vref|crefrange|Crefrange)\b/.test(s)) return s;
   return s.replace(/\\(ref|eqref|cref|Cref|autoref|pageref|nameref|vref)\*?\s*\{([^{}]*)\}/g, function (m, cmd, keys) {
-    if (ctx && ctx.docx) {
-      // R231 docx mode: a marker the converter turns into a REF field inside the equation. The key is hex-encoded so
-      // that \text{} reads it as plain letters (a key with _ or ~ would be read as math).
-      const k = _ipDocxKey(_ipDocxKeyMacro(ctx, keys.trim()));
-      const hex = function (s) { var o = ''; for (var i = 0; i < s.length; i++) o += ('0000' + s.charCodeAt(i).toString(16)).slice(-4); return o; };
-      return 'R' + cmd + '|' + hex(k) + '';   // bare: inside \text{…} a nested \text left "\text {" as literal text
-    }
+    if (ctx && ctx.p.text.mathRef) return ctx.p.text.mathRef(ctx, cmd, keys);
     const esc = function (k) { return k.replace(/[_#%&$]/g, '\\$&').replace(/~/g, '\\textasciitilde{}').replace(/\^/g, '\\textasciicircum{}'); };
     const t = keys.split(',').map(function (k) { return '[ref:' + esc(k.trim()) + ']'; }).join(', ');
     return '\\text{' + (cmd === 'eqref' ? '(' + t + ')' : t) + '}';
@@ -6341,6 +5792,7 @@ function _ipParseBlocks(ctx, out, start, end, o) {
       const cw = _ipControlWord(src, i, end);
       if (cw) {
         const w = cw.word;
+        let blk;
         if (w === 'begin') {
           const en = _ipEnvName(src, cw.next, end);
           if (en && !_IP_MATH_ENVS[en.name]) { pendingBlank = false; i = _ipHandleEnv(ctx, out, en.name, i, en.end, end, o, pushBlock); continue; }
@@ -6353,100 +5805,15 @@ function _ipParseBlocks(ctx, out, start, end, o) {
           const g = _ipReadGroup(src, k, end);
           const runs = g ? _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 }) : [];
           const h = { t: 'heading', level: _IP_HEADING_CMDS[w], runs: runs };
-          if (ctx.docx) h.docx = { cmd: w, star: !!cw.starred };
+          if (ctx.p.heading) ctx.p.heading(h, w, !!cw.starred);
           // `\section*` (v16: Heading.numbered false) — unless \addcontentsline follows: that pair is Export's own
           // starred heading of a hand-numbered document (v15 item 10), a numbered heading for Docs
           if (cw.starred && _IP_HEADING_CMDS[w] < 4 && !/^\s*(?:\\phantomsection\s*)?\\addcontentsline\b/.test(src.slice(g ? g.end : k, (g ? g.end : k) + 80))) h.numbered = false;
           pushBlock(h);
           ctx.stats.headings++;
           i = g ? g.end : k; continue;
-        } else if (ctx.docx && w === 'appendix') {
-          pushBlock({ t: 'docxmark', docx: { appendix: true } });
-          i = cw.next; continue;
-        } else if (ctx.front && (ctx.front.at = _ipDocxFrontCollect(ctx, w, src, cw.next, end)) >= 0) {
-          i = ctx.front.at; continue;                              // R260 D-2: an affiliation / e-mail of the front matter
-        } else if (ctx.docx && _IP_DOCX_FRONT_CMDS[w] !== undefined) {
-          // R210 docx mode: amsart / revtex front-matter commands — addresses and running heads print nothing in the body;
-          // \keywords{…} / \subjclass[2010]{…} become one labelled line
-          let k = cw.next; const lead = _IP_DOCX_FRONT_CMDS[w];
-          const o0 = _ipReadOptional(src, k, end); if (o0) k = o0.end;
-          const g = _ipReadGroup(src, k, end); if (!g) { i = cw.next; continue; }
-          k = g.end;
-          if (w === 'markboth') { const g2 = _ipReadGroup(src, k, end); if (g2) k = g2.end; }
-          if (lead === '*') {
-            const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'para', depth: 0 }).map(function (r) { return r.t === 'txt' ? Object.assign({}, r, { i: true }) : r; });
-            pushBlock({ t: 'para', align: 'center', runs: runs, docx: { front: w } });
-          } else if (lead) {
-            const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'para', depth: 0 });
-            pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: lead + (o0 && w === 'subjclass' ? ' (' + o0.body.trim() + ')' : '') + ': ', i: true }].concat(runs), docx: { front: w } });
-          }
-          i = k; continue;
-        } else if (ctx.docx && w === 'tableofcontents') {
-          pushBlock({ t: 'docxmark', docx: { toc: true } });
-          i = cw.next; continue;
-        } else if (ctx.docx && (w === 'listoffigures' || w === 'listoftables' || (w === 'listof' && _ipGroupCloses(src, cw.next, end)))) {
-          // R260l: a list of figures / tables — a Word table-of-figures field under LaTeX's heading (\listfigurename …);
-          // float's \listof{type}{Title} too (the core leaves a float type it cannot list as written)
-          let k = cw.next, type = w === 'listoftables' ? 'table' : 'figure', title = null;
-          if (w === 'listof') {
-            const g1 = _ipReadGroup(src, k, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
-            if (!g2) { i = cw.next; continue; }
-            type = g1.body.trim(); k = g2.end;
-            const tr = _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'heading', depth: 0 });
-            title = tr;
-          } else title = [{ t: 'txt', s: w === 'listoftables' ? _ipDocxNameMacro(ctx, 'listtablename', 'List of Tables') : _ipDocxNameMacro(ctx, 'listfigurename', 'List of Figures') }];
-          pushBlock({ t: 'docxmark', docx: { lof: type, title: title, raw: src.slice(i, k).replace(/\s+/g, ' '), line: _ipLine(ctx, i) } });
-          i = k; continue;
-        } else if (ctx.docx && _ipHas(_IP_DOCX_PATCH_CMDS, w) && _ipDocxPatchEnd(ctx, w, src, cw.next, end) >= 0) {
-          // R260l: \appto\listoffigures{…} (2601.05515) patches a command — no output, and not a call of it
-          i = _ipDocxPatchEnd(ctx, w, src, cw.next, end); continue;
-        } else if (ctx.docx && w === 'Tree' && /^\s*\[/.test(src.slice(cw.next, cw.next + 40))) {
-          // R260n: qtree's \Tree [.S [.NP …] …] — a drawing: the placeholder box, not its source
-          let q = src.indexOf('[', cw.next), d = 0;
-          for (; q < end; q++) { const c = src[q]; if (c === '\\') { q++; continue; } if (c === '[') d++; else if (c === ']' && --d === 0) { q++; break; } }
-          if (d === 0) {
-            ctx.warn('unknown_environment', { env: 'qtree' }, _ipLine(ctx, i)); ctx.stats.unknownEnvironments++;
-            pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: IMPORT_DRAWING_PLACEHOLDER.replace('{env}', 'qtree'), b: true }], docx: { drawing: 'qtree' } });
-            i = q; continue;
-          }
-          i = cw.next; continue;
-        } else if (ctx.docx && w === 'epigraph' && _ipGroupCloses(src, cw.next, end)) {
-          // R260l: epigraph.sty — the quotation in a block of \epigraphwidth at the right, a rule under it, the source
-          // right-aligned below (the package's defaults: width 0.4\textwidth, rule 0.4pt; \setlength changes them)
-          // the source may follow one line break or comment lines, as TeX reads an argument (2501.00718) — not a blank line
-          const g1 = _ipReadGroup(src, cw.next, end);
-          const gap = /^[ \t]*(?:%[^\n]*)?(?:\n[ \t]*(?:%[^\n]*\n[ \t]*)*)?(?=\{)/.exec(src.slice(g1.end, g1.end + 400));
-          const p2 = gap ? g1.end + gap[0].length : g1.end;
-          const g2 = _ipGroupCloses(src, p2, end) ? _ipReadGroup(src, p2, end) : null;
-          const ep = ctx.docx.epi || (ctx.docx.epi = { w: { f: 0.4 }, rule: 0.4 });
-          const tr = _ipParseInline(ctx, g1.bodyStart, g1.bodyEnd, { mode: 'para', depth: 0 });
-          const sr = g2 ? _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'para', depth: 0 }) : [];
-          pushBlock({ t: 'para', align: null, runs: tr, docx: { epigraph: 'text', w: ep.w, rule: ep.rule } });
-          if (!_ipRunsEmpty(sr)) pushBlock({ t: 'para', align: 'right', runs: sr, docx: { epigraph: 'source', w: ep.w } });
-          i = g2 ? g2.end : g1.end; continue;
-        } else if (ctx.docx && _ipDocxSpacingCmd(src, w, cw.next, end)) {
-          // R260q: \doublespacing / \setstretch{1.5} / \linespread{2} / \renewcommand{\baselinestretch}{1.3} in the body —
-          // the line spacing from here on (the writer spaces the body text, as setspace does)
-          // inside an environment (an algorithm float's \setstretch{1.5}, 2001.03780) it ends with it: nothing to carry
-          const sp = _ipDocxSpacingCmd(src, w, cw.next, end);
-          if (src === ctx.src && end === ctx.docxTopEnd) pushBlock({ t: 'docxmark', docx: { spacing: 'set', v: sp.v, kind: sp.kind } });
-          i = sp.end; continue;
-        } else if ((src === ctx.src && _ipDocxThesisMeta(ctx, w, cw.next, end)) || (ctx.docx && /^(setlength|addtolength|settowidth|settoheight|settodepth)$/.test(w) && _ipDocxLengthCmd(ctx, w, src, cw.next, end) >= 0)) {
-          // R260l: \advisor{…} (title block) / \setlength\name{…} (an assignment, no output) — read by the shared reader
-          const next = _ipHandleSharedCommand(ctx, cw, i, end);
-          i = next >= 0 ? next : cw.next; continue;
-        } else if (ctx.docx && _IP_DOCX_COUNTER_CMDS[w] !== undefined) {
-          // R209 docx mode: \setcounter{equation}{0}, \numberwithin, \mainmatter … keep their place for the writer's counters
-          let k = cw.next; const a = [];
-          for (let n = 0; n < _IP_DOCX_COUNTER_CMDS[w]; n++) { const g = _ipReadGroup(src, k, end); if (!g) break; a.push(g.body.trim()); k = g.end; }
-          pushBlock({ t: 'docxmark', docx: { cmd: w, args: a } });
-          i = k; continue;
-        } else if (ctx.docx && (w === 'def' || w === 'renewcommand' || w === 'newcommand') && /^\s*\{?\s*\\the[A-Za-z]+/.test(src.slice(cw.next, cw.next + 40))) {
-          // R209 docx mode: \def\theequation{2.\arabic{equation}} in the body — the definition, at its place
-          const next = _ipHandleSharedCommand(ctx, cw, i, end);
-          const k = next >= 0 ? next : cw.next;
-          pushBlock({ t: 'docxmark', docx: { cmd: 'the', raw: src.slice(i, k) } });
-          i = k; continue;
+        } else if ((blk = ctx.p.blockCmd ? ctx.p.blockCmd(ctx, src, i, cw, w, end, o, pushBlock) : undefined) !== undefined) {
+          i = blk; continue;                                       // R209–R260q: Word block commands (appendix, front matter, lists of figures, …)
         } else if (w === 'maketitle') {
           _ipEmitTitle(ctx, out, pushBlock, i);
           i = cw.next; continue;
@@ -6474,7 +5841,7 @@ function _ipParseBlocks(ctx, out, start, end, o) {
             _ipGraphicsPlaceholder(ctx, pushBlock, i, g.end, g.body.trim());
             i = g.end; continue;
           }
-        } else if (w === 'caption' || (ctx.docx && w === 'subcaption')) {   // R222: subcaption's \subcaption{…} (2001.00204)
+        } else if (w === 'caption' || (w === 'subcaption' && ctx.p.flags.subcaption)) {   // R222: subcaption's \subcaption{…} (2001.00204)
           let k = cw.next;
           const opt = _ipReadOptional(src, k, end); if (opt) k = opt.end;
           const g = _ipReadGroup(src, k, end);
@@ -6484,8 +5851,8 @@ function _ipParseBlocks(ctx, out, start, end, o) {
             // (it stays next to its table in source order); anywhere else (figure / figure* /
             // no float) → labelled "Caption: ". No warning either way.
             const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'para', depth: 0 });
-            if (ctx.docx) {                    // R222: an empty \caption{} still takes a number (2001.00204 subfigures (a), (b))
-              pushBlock({ t: 'para', align: 'center', runs: runs, docx: { cap: String(o.float || 'figure').replace(/\*$/, '') } });
+            if (ctx.p.caption) {               // R222: an empty \caption{} still takes a number (2001.00204 subfigures (a), (b))
+              ctx.p.caption(pushBlock, runs, o);
             } else if (!_ipRunsEmpty(runs)) {
               if (o.float === 'table' || o.float === 'table*') {
                 const it = runs.map(function (r) { if (r.t !== 'txt') return r; const c = _ipCopyAttrs(r); c.i = true; return c; });
@@ -6504,7 +5871,7 @@ function _ipParseBlocks(ctx, out, start, end, o) {
           // \item outside a list: treat as text
           // R237 docx mode: `\item[label] text` (trivlist-based theorem / proof environments) is one paragraph that starts
           // with the label (it printed "[label] text")
-          const io = ctx.docx ? _ipReadOptional(src, cw.next, end) : null;
+          const io = ctx.p.flags.itemLabel ? _ipReadOptional(src, cw.next, end) : null;
           if (io) {
             const pe2 = _ipParagraphEnd(ctx, io.end, end);
             const runs2 = _ipParseInline(ctx, i, pe2 > io.end ? pe2 : io.end, { mode: o.item ? 'item' : 'para', depth: 0 });
@@ -6579,617 +5946,23 @@ function _ipImagePlaceholderText(file) {
   const base = f.replace(/^.*[\/\\]/, '');
   return '[Image: ' + (base || f) + ' — insert here]';
 }
-
-/**
- * R222 docx mode: theorem environments a class defines itself (no \newtheorem in the source). Springer's llncs / svjour3 /
- * svmult (`\spnewtheorem`): theorem has its own counter (by section with envcountsect); the others count on their own,
- * or with theorem under envcountsame (1601.00163: lemmas 1–7 next to Theorem 2). claim and proof are unnumbered.
- */
-function _ipDocxClassTheorems(ctx, pre) {
-  const m = /\\documentclass\s*(?:\[([^\]]*)\])?\s*\{\s*(llncs|svjour3?|svmult|svmono)\s*\}/.exec(pre.replace(/(^|[^\\])%[^\n]*/g, '$1'));
-  if (!m) return;
-  const opts = m[1] || '';
-  const same = /\benvcountsame\b/.test(opts), sect = /\benvcountsect\b/.test(opts);
-  const set = function (env, label, counter, within) {
-    if (ctx.docx.thm[env]) return;                       // the source's own \newtheorem wins
-    ctx.docx.thm[env] = { counter: counter, within: within };
-    if (!_IP_THEOREM_ENVS[env] && !ctx.theoremEnvs[env]) ctx.theoremEnvs[env] = label;
-  };
-  set('theorem', 'Theorem', 'theorem', sect ? 'section' : null);
-  set('claim', 'Claim', null, null);
-  set('proof', 'Proof', null, null);
-  ['case', 'conjecture', 'corollary', 'definition', 'example', 'exercise', 'lemma', 'note', 'problem', 'property',
-    'proposition', 'question', 'solution', 'remark'].forEach(function (env) {
-    set(env, env.charAt(0).toUpperCase() + env.slice(1), same ? 'theorem' : env, !same && sect ? 'section' : null);
-  });
-}
-
-/**
- * R222 docx mode: an algorithm2e body as numbered pseudo-code lines (one paragraph each, keywords bold, indented by
- * depth) instead of its source. Line numbers follow algorithm2e (pdflatex runs, 2026-11-05): with `linesnumbered` every
- * line counts — statements (`\;`, `\\`), block heads, `else` lines, `until` lines and `end` lines (none with `noend`,
- * none after the u-forms \uIf / \uElseIf / \uElse / \uCase); a line that starts with `\nl` / `\lnl` counts twice
- * (1701.00305: 2, 4, 6 …). Without it only `\nl` / `\lnl` lines count, once. `\KwIn`-like lines, `\tcp` / `\tcc`
- * comment lines and `\nonl` lines take no number. A one-line form (`\lIf{c}{s}`, `\lForEach` …) is one line.
- * A \label names its line's number; on a line without one it keeps \@currentlabel (the last numbered line, or the
- * caption, which a \caption anywhere in the body resets to). \caption (+ \label) is parsed as the float's caption.
- * Returns false when the body has no algorithm2e line at all (the caller reads it as content).
- */
-function _ipDocxAlgo2e(ctx, s, e, out, pushBlock, o) {
-  const src = ctx.src, a = ctx.docx.a2e;
-  const BLOCK2 = { For: 'for|do', ForEach: 'foreach|do', ForAll: 'forall|do', While: 'while|do', If: 'if|then', uIf: 'if|then',
-    ElseIf: 'else if|then', uElseIf: 'else if|then', Switch: 'switch|do', Case: 'case|do', uCase: 'case|do' };
-  const BLOCK1 = { Else: 'else', uElse: 'else', Begin: 'begin', Other: 'otherwise' };
-  const UFORM = { uIf: 1, uElseIf: 1, uElse: 1, uCase: 1, Other: 1 };
-  Object.keys(a.kw2).forEach(function (n) { BLOCK2[n] = a.kw2[n]; });
-  Object.keys(a.kw1).forEach(function (n) { BLOCK1[n] = a.kw1[n]; });
-  const INPUT = { KwIn: 'Input', KwOut: 'Output', KwData: 'Data', KwResult: 'Result', Input: 'Input', Output: 'Output', Data: 'Data', Result: 'Result' };
-  Object.keys(a.input).forEach(function (n) { INPUT[n] = a.input[n]; });
-  const lines = [];                      // { num, depth, tex } | { cap: [start, end] }
-  let line = 0, cur = null, numbered = a.linesnumbered, ln = null, depth = 0, any = false;
-  const ws = function (k, lim) {
-    for (;;) {
-      while (k < lim && /\s/.test(src[k])) k++;
-      if (src[k] === '%') { const n = src.indexOf('\n', k); k = n < 0 || n > lim ? lim : n + 1; continue; }
-      return k;
-    }
-  };
-  const grp = function (k, lim) { k = ws(k, lim); if (src[k] !== '{') return null; const g = _ipGroupEnd(src, k, lim); return { b: k + 1, e: g - 1, end: g }; };
-  const paren = function (k, lim) {           // \If(comment){…}: the comment in ( ) — returns [end, text]
-    const q = ws(k, lim); if (src[q] !== '(') return [k, ''];
-    let d = 0; for (let m = q; m < lim; m++) { if (src[m] === '\\') { m++; continue; } if (src[m] === '{') d++; else if (src[m] === '}') d--; else if (src[m] === ')' && d === 0) return [m + 1, src.slice(q + 1, m)]; }
-    return [k, ''];
-  };
-  const startLine = function (extra, nonum) {
-    if (ln) return;
-    let num = null;
-    if (!nonum && (numbered || extra)) { line += numbered && extra ? 2 : 1; num = String(line); cur = num; }
-    ln = { num: num, depth: depth, tex: '', marks: [] }; lines.push(ln);
-  };
-  const endLine = function () { ln = null; };
-  const put = function (t) { startLine(false); ln.tex += t; };
-  // a label's marker is kept beside the line's LaTeX, not in it — the key would be read as LaTeX (review: a_b, l~1)
-  const label = function (key) {
-    key = _ipDocxKey(key);
-    startLine(false);
-    const num = ln.num !== null ? ln.num : cur;
-    ln.marks.push(num !== null ? '\uE010F' + key + '\x1f' + num + '\uE011' : '\uE010L' + key + '\uE011');
-  };
-  const kw = function (w) { return '\\textbf{' + w + '}'; };
-  const comment = function (k, lim, inline) {           // \tcp{…} / \tcp*[f]{…} / \tcc…: returns end
-    let q = k; const star = src[q] === '*'; if (star) q++;
-    const op = _ipReadOptional(src, q, lim); if (op) q = op.end;
-    const g = grp(q, lim); if (!g) return q;
-    const isC = /tcc$/.test(src.slice(k - 3, k));
-    const t = '\\textit{' + (isC ? '/* ' : '// ') + src.slice(g.b, g.e) + (isC ? ' */' : '') + '}';
-    if (inline || star) put(' ' + t);
-    else { endLine(); startLine(false, true); ln.tex += t; endLine(); }
-    return g.end;
-  };
-  function walk(k, lim) {
-    while (k < lim) {
-      const ch = src[k];
-      if (ch === '%') { const n = src.indexOf('\n', k); k = n < 0 || n > lim ? lim : n + 1; continue; }
-      if (/\s/.test(ch)) { if (ln) ln.tex += ' '; k++; continue; }
-      if (ch !== '\\') {
-        if (ch === '{') { const g = _ipGroupEnd(src, k, lim); put('{'); walk(k + 1, g - 1); put('}'); k = g; continue; }
-        put(ch); k++; continue;
-      }
-      if (src[k + 1] === ';') { startLine(false); endLine(); any = true; k += 2; continue; }
-      if (src[k + 1] === '\\') { startLine(false); endLine(); k += 2; const op = _ipReadOptional(src, k, lim); if (op) k = op.end; continue; }
-      let j = k + 1; while (j < lim && /[A-Za-z]/.test(src[j])) j++;
-      const w = src.slice(k + 1, j);
-      if (!w) { put(src.slice(k, k + 2)); k += 2; continue; }
-      if (w === 'label') { const g = grp(j, lim); if (!g) { k = j; continue; } label(src.slice(g.b, g.e)); k = g.end; continue; }
-      if (w === 'lnl') { const g = grp(j, lim); endLine(); startLine(true); any = true; if (g) { label(src.slice(g.b, g.e)); k = g.end; } else k = j; continue; }
-      if (w === 'nl') { endLine(); startLine(true); any = true; k = j; continue; }
-      if (w === 'nonl') { endLine(); startLine(false, true); k = j; continue; }
-      if (w === 'caption') {
-        // the caption (and a \label right after it) is the float's own: parsed from the source as a caption block
-        let q = j; if (src[q] === '*') q++; const op = _ipReadOptional(src, q, lim); if (op) q = op.end;
-        const g = grp(q, lim); if (!g) { k = j; continue; }
-        let end2 = g.end; const lb = /^\s*\\label\s*\{[^}]*\}/.exec(src.slice(end2, lim)); if (lb) end2 += lb[0].length;
-        endLine();
-        if (o.proc) {
-          // procedure / function: the caption is its name and signature, no algorithm number; \ref prints the name
-          // (2001.00204 "CyclePartition"; the next algorithm is still 3)
-          const capTex = src.slice(g.b, g.e), nm = capTex.replace(/\\label\s*\{[^}]*\}/g, '').split('(')[0].trim();
-          const fixedL = function (key) { return '\uE010F' + _ipDocxKey(key) + '\x1f' + nm + '\uE011'; };
-          startLine(false, true); ln.tex += kw(o.proc) + ' ' + capTex.replace(/\\label\s*\{([^}]*)\}/g, function (_m, key) { ln.marks.push(fixedL(key)); return ''; });
-          if (lb) ln.marks.push(fixedL(/\{([^}]*)\}/.exec(lb[0])[1]));
-          endLine(); k = end2; continue;
-        }
-        lines.push({ cap: [k, end2] }); cur = null; k = end2; continue;
-      }
-      if (INPUT[w]) {
-        const g = grp(j, lim); if (!g) { k = j; continue; }
-        endLine(); startLine(false, true); ln.tex += kw(INPUT[w] + ':') + ' '; walk(g.b, g.e); endLine(); k = g.end; continue;
-      }
-      if (w === 'tcp' || w === 'tcc') { k = comment(j, lim, !!ln); continue; }
-      if (w === 'KwTo' || w === 'KwFrom') { put(' ' + kw(w === 'KwTo' ? 'to' : 'from') + ' '); k = j; continue; }
-      if (w === 'Return' || w === 'KwRet') { put(kw('return') + ' '); k = j; continue; }
-      if (a.fn[w]) { put('\\textsc{' + a.fn[w] + '}'); k = j; const g = grp(k, lim); if (g) { put('('); walk(g.b, g.e); put(')'); k = g.end; } continue; }
-      if (a.kwd[w] !== undefined) { put(kw(a.kwd[w])); k = j; continue; }
-      if (a.plain[w] !== undefined) { put(a.plain[w]); k = j; continue; }
-      if (/^(Set|Dont|Print|Inc|Dec|Restore|Reset|Lines|Algo|Indent|NoCaption|TitleOf|ResetInOut)/.test(w) || /^(BlankLine|Indp|Indm|vspace|hspace|smallskip|medskip|bigskip|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|centering|raggedright|raggedleft|noindent|par|relax|setlength|linespread|selectfont|setstretch|fontsize)$/.test(w)) {
-        let q = j; if (src[q] === '*') q++;
-        if (!/^(BlankLine|Indp|Indm)$/.test(w)) for (;;) { const op = _ipReadOptional(src, ws(q, lim), lim); if (op) { q = op.end; continue; } const g = grp(q, lim); if (g) { q = g.end; continue; } break; }
-        k = q; continue;
-      }
-      const lOne = /^(l|le)([A-Za-z]+)$/.exec(w);
-      const oneBase = lOne && (BLOCK2[lOne[2]] || BLOCK1[lOne[2]] || lOne[2] === 'Repeat') ? lOne[2] : null;
-      if (oneBase && (lOne[1] === 'l' || oneBase === 'If')) {
-        // one-line form: "if c then s" on one line
-        const opened = ln && ln.tex.trim() === '' ? ln : null;
-        if (!opened) { endLine(); startLine(false); }
-        any = true;
-        let q = paren(j, lim); const cm = q[1]; q = q[0];
-        const kwd = BLOCK2[oneBase] ? BLOCK2[oneBase].split('|') : [BLOCK1[oneBase] || 'repeat', ''];
-        if (lOne[1] === 'le') {
-          const c = grp(q, lim), t = c && grp(c.end, lim), f = t && grp(t.end, lim);
-          if (!f) { k = q; continue; }
-          put(kw('if') + ' '); walk(c.b, c.e); put(' ' + kw('then') + ' '); walk(t.b, t.e); put(' ' + kw('else') + ' '); walk(f.b, f.e); q = f.end;
-        } else if (BLOCK2[oneBase]) {
-          const c = grp(q, lim), t = c && grp(c.end, lim); if (!t) { k = q; continue; }
-          put(kw(kwd[0]) + ' '); walk(c.b, c.e); put(' ' + kw(kwd[1]) + ' '); walk(t.b, t.e); q = t.end;
-        } else {
-          const t = grp(q, lim); if (!t) { k = q; continue; }
-          put(kw(kwd[0]) + ' '); walk(t.b, t.e); q = t.end;
-        }
-        if (cm) put(' \\textit{' + cm.replace(/^\s*\\tc[pc]\*?\s*(\[[^\]]*\])?\s*\{([\s\S]*)\}\s*$/, '// $2') + '}');
-        endLine(); k = q; continue;
-      }
-      const isRep = w === 'Repeat' || !!a.rep[w];
-      if (BLOCK2[w] || BLOCK1[w] || w === 'eIf' || isRep) {
-        any = true;
-        let q = paren(j, lim); const cm = q[1]; q = q[0];
-        let condG = null;
-        if (BLOCK2[w] || w === 'eIf' || isRep) { condG = grp(q, lim); if (!condG) { k = j; continue; } q = paren(condG.end, lim)[0]; }
-        const kwd = w === 'eIf' ? ['if', 'then'] : isRep ? [a.rep[w] ? a.rep[w].split('|')[0] : 'repeat', ''] : BLOCK2[w] ? BLOCK2[w].split('|') : [BLOCK1[w], ''];
-        // the head line (a line opened by \nl / \lnl is this line)
-        if (!(ln && ln.tex.trim().replace(/\uE010[FL][^\uE011]*\uE011/g, '') === '')) { endLine(); startLine(false); }
-        put(kw(kwd[0]));
-        if (condG && !isRep) { put(' '); walk(condG.b, condG.e); }
-        if (kwd[1]) put(' ' + kw(kwd[1]));
-        if (cm) put(' \\textit{' + cm.replace(/^\s*\\tc[pc]\*?\s*(\[[^\]]*\])?\s*\{([\s\S]*)\}\s*$/, '// $2') + '}');
-        endLine();
-        const body = grp(q, lim); if (!body) { k = q; continue; } q = body.end;
-        depth++; walk(body.b, body.e); endLine(); depth--;
-        if (w === 'eIf') {
-          startLine(false); ln.tex += kw('else'); endLine();
-          const g2 = grp(q, lim); if (g2) { depth++; walk(g2.b, g2.e); endLine(); depth--; q = g2.end; }
-        }
-        if (isRep) { startLine(false); put(kw(a.rep[w] ? a.rep[w].split('|')[1] || 'until' : 'until') + ' '); walk(condG.b, condG.e); endLine(); }
-        else if (!a.noend && !UFORM[w]) { startLine(false); ln.tex += kw('end'); endLine(); }
-        k = q; continue;
-      }
-      // any other command: its source goes into the line (user macros, \textit, \var …)
-      put(src.slice(k, j)); k = j;
-    }
-  }
-  walk(s, e);
-  if (!any) return false;
-  lines.forEach(function (x) {
-    if (x.cap) { _ipParseBlocks(ctx, out, x.cap[0], x.cap[1], { nesting: o.nesting, align: null, float: 'algorithm' }); return; }
-    const t = x.tex.replace(/\s+/g, ' ').trim();
-    if (!t && x.num === null && !(x.marks && x.marks.length)) return;
-    const b = _ipNewBuilder();
-    _ipParseInlineString(ctx, t, { mode: 'para', depth: 0, line: _ipLine(ctx, s) }, {}, b);
-    const runs = _ipFinishRuns(b.runs);
-    if (x.marks && x.marks.length) runs.push({ t: 'txt', s: x.marks.join('') });   // the line's labels, after its text
-    const lead = (x.num !== null ? x.num : '') + '\t' + '  '.repeat(x.depth);
-    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: lead }].concat(runs), docx: { algoLine: true } });
-  });
-  return true;
-}
-
-/**
- * R222 docx mode: an `algorithmic` body (algorithmic / algpseudocode) as numbered pseudo-code lines instead of its source.
- * Numbering from pdflatex runs (2026-11-05): every \State, block head (\If, \For, \While, \Repeat, \Loop, \Procedure,
- * \Function), \ElsIf, \Else, \Until and End… line counts; \Statex, \Require, \Ensure take no number; the count starts
- * again in each environment and runs with or without the [n] option (only the printed numbers depend on it); `noend`
- * drops the End… lines. A \label names its line, or on an unnumbered line the last numbered one.
- */
-const _IP_ALGX = {
-  // name → [kind, words]: line = numbered statement; head = numbered, indents what follows; mid = numbered, one level
-  // out (else); end = numbered, closes a level (dropped with noend); until = closes a level, numbered; free = no number
-  State: ['line', ''], Statex: ['free', ''], Require: ['free', 'Require:'], Ensure: ['free', 'Ensure:'],
-  Input: ['free', 'Input:'], Output: ['free', 'Output:'],
-  If: ['head', 'if|then'], ElsIf: ['mid', 'else if|then'], Else: ['mid', 'else'], EndIf: ['end', 'end if'],
-  For: ['head', 'for|do'], ForAll: ['head', 'for all|do'], EndFor: ['end', 'end for'],
-  While: ['head', 'while|do'], EndWhile: ['end', 'end while'], Repeat: ['head', 'repeat'], Until: ['until', 'until'],
-  Loop: ['head', 'loop'], EndLoop: ['end', 'end loop'], Procedure: ['proc', 'procedure'], EndProcedure: ['end', 'end procedure'],
-  Function: ['proc', 'function'], EndFunction: ['end', 'end function'],
-  STATE: ['line', ''], REQUIRE: ['free', 'Require:'], ENSURE: ['free', 'Ensure:'], IF: ['head', 'if|then'], ELSIF: ['mid', 'else if|then'],
-  ELSE: ['mid', 'else'], ENDIF: ['end', 'end if'], FOR: ['head', 'for|do'], FORALL: ['head', 'for all|do'], ENDFOR: ['end', 'end for'],
-  WHILE: ['head', 'while|do'], ENDWHILE: ['end', 'end while'], REPEAT: ['head', 'repeat'], UNTIL: ['until', 'until'],
-  LOOP: ['head', 'loop'], ENDLOOP: ['end', 'end loop'], RETURN: ['line', 'return'], PRINT: ['line', 'print']
-};
-const _IP_ALGX_WORDS = { Return: 'return', AND: 'and', OR: 'or', NOT: 'not', TRUE: 'true', FALSE: 'false', TO: 'to', XOR: 'xor', True: 'true', False: 'false', And: 'and', Or: 'or', Not: 'not' };
-function _ipDocxAlgorithmic(ctx, s, e, pushBlock) {
-  const src = ctx.src;
-  const noend = /\\usepackage\s*\[[^\]]*\bnoend\b[^\]]*\]\s*\{(algpseudocode|algorithmic|algcompatible)\}/.test(ctx.src.replace(/(^|[^\\])%[^\n]*/g, '$1'));
-  const o1 = _ipReadOptional(src, s, e); if (o1) s = o1.end;
-  // [n]: every n-th line shows its number (no option: none shown); labels always get the line's number (review)
-  const every = o1 ? (parseInt(o1.body, 10) || 0) : 0;
-  const lines = [];
-  let line = 0, cur = null, ln = null, depth = 0;
-  const kw = function (w) { return '\\textbf{' + w + '}'; };
-  const open = function (numbered, d) {
-    let num = null; if (numbered) { line++; num = String(line); cur = num; }
-    ln = { num: num, show: num !== null && every > 0 && line % every === 0, depth: Math.max(0, d), tex: '', marks: [] }; lines.push(ln);
-  };
-  const put = function (t) { if (!ln) open(false, depth); ln.tex += t; };
-  const grp = function (k) { const g = _ipReadGroup(src, k, e) || _ipReadGroup(src, k + (src[k] === '\n' ? 1 : 0), e); return g; };
-  let k = s;
-  while (k < e) {
-    const ch = src[k];
-    if (ch === '%') { const n = src.indexOf('\n', k); k = n < 0 || n > e ? e : n + 1; continue; }
-    if (ch !== '\\') { if (ln || !/\s/.test(ch)) put(/\s/.test(ch) ? ' ' : ch); k++; continue; }
-    let j = k + 1; while (j < e && /[A-Za-z]/.test(src[j])) j++;
-    const w = src.slice(k + 1, j);
-    const d = _IP_ALGX[w];
-    if (!w) { put(src.slice(k, k + 2)); k += 2; continue; }
-    if (w === 'label') {
-      const g = _ipReadGroup(src, j, e); if (!g) { k = j; continue; }
-      const key = _ipDocxKey(g.body), num = ln && ln.num !== null ? ln.num : cur;
-      if (!ln) open(false, depth);
-      ln.marks.push(num !== null ? '\uE010F' + key + '\x1f' + num + '\uE011' : '\uE010L' + key + '\uE011');   // beside the LaTeX, not in it
-      k = g.end; continue;
-    }
-    if (d) {
-      const kind = d[0], words = d[1].split('|');
-      if (kind === 'end' && noend) { depth = Math.max(0, depth - 1); ln = null; k = j; continue; }
-      if (kind === 'line' || kind === 'free') { open(kind === 'line', depth); if (words[0]) ln.tex += kw(words[0]) + ' '; k = j; continue; }
-      if (kind === 'head' || kind === 'mid' || kind === 'proc' || kind === 'until' || kind === 'end') {
-        if (kind === 'mid' || kind === 'end' || kind === 'until') depth = Math.max(0, depth - 1);   // a stray End… cannot go below 0 (review)
-        open(true, depth);
-        let q = j;
-        if (kind === 'proc') {
-          const n1 = _ipReadGroup(src, q, e), a1 = n1 && _ipReadGroup(src, n1.end, e);
-          ln.tex += kw(words[0]) + ' \\textsc{' + (n1 ? n1.body : '') + '}(' + (a1 ? a1.body : '') + ')';
-          q = a1 ? a1.end : n1 ? n1.end : q;
-        } else {
-          ln.tex += kw(words[0]);
-          const takesArg = kind === 'until' || (kind === 'head' && words.length > 1) || (kind === 'mid' && words.length > 1);
-          if (takesArg) { const g = _ipReadGroup(src, q, e); if (g) { ln.tex += ' ' + g.body; q = g.end; } if (words[1]) ln.tex += ' ' + kw(words[1]); }
-        }
-        if (kind === 'head' || kind === 'mid' || kind === 'proc') depth++;
-        k = q; continue;
-      }
-    }
-    if (w === 'Comment' || w === 'COMMENT') { const g = _ipReadGroup(src, j, e); if (g) { put(' \\textit{\u25B7 ' + g.body + '}'); k = g.end; } else k = j; continue; }
-    if (w === 'Call') { const g = _ipReadGroup(src, j, e), a = g && _ipReadGroup(src, g.end, e); if (a) { put('\\textsc{' + g.body + '}(' + a.body + ')'); k = a.end; } else k = j; continue; }
-    if (_IP_ALGX_WORDS[w]) { put(kw(_IP_ALGX_WORDS[w])); k = j; continue; }
-    if (/^(alg[a-z]*|algrenewcommand|algnewcommand|algdef|algblock|algblockdefx|algtext|setlength|small|footnotesize|scriptsize|normalsize|vspace|hspace|centering)$/.test(w)) {
-      let q = j; for (let x = 0; x < 6; x++) { const op = _ipReadOptional(src, q, e); if (op) { q = op.end; continue; } const g = _ipReadGroup(src, q, e); if (g) { q = g.end; continue; } break; }
-      k = q; continue;
-    }
-    put(src.slice(k, j)); k = j;
-  }
-  lines.forEach(function (x) {
-    const t = x.tex.replace(/\s+/g, ' ').trim();
-    if (!t && x.num === null && !x.marks.length) return;
-    const b = _ipNewBuilder();
-    _ipParseInlineString(ctx, t, { mode: 'para', depth: 0, line: _ipLine(ctx, s) }, {}, b);
-    const runs = _ipFinishRuns(b.runs);
-    if (x.marks.length) runs.push({ t: 'txt', s: x.marks.join('') });
-    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: (x.show ? x.num : '') + '\t' + '\u2003\u2003'.repeat(x.depth) }].concat(runs), docx: { algoLine: true } });
-  });
-}
-
-/**
- * R222 docx mode: `\iffalse … \fi` in the body prints nothing (1901.00066: two figures inside nested \iffalse blocks put
- * every later figure two ahead). The region is blanked in place — same length, newlines kept, so offsets and line
- * numbers stay. Nesting counts TeX's \if… primitives and the source's own \newif conditionals.
- */
-function _ipDocxBlankIffalse(ctx, s, e) {
-  const src = ctx.src;
-  if (src.slice(s, e).indexOf('\\iffalse') < 0) return;
-  const PRIM = /^(if|ifx|ifnum|ifdim|ifodd|ifvmode|ifhmode|ifmmode|ifinner|ifvoid|ifhbox|ifvbox|ifeof|iftrue|iffalse|ifcase|ifcat|ifdefined|ifcsname|iffontchar)$/;
-  const own = {}; const nf = /\\newif\s*\\(if[A-Za-z]+)/g; let m; while ((m = nf.exec(src))) own[m[1]] = 1;
-  const isIf = function (w) { return PRIM.test(w) || own[w]; };
-  let out = null, k = s;
-  while (k < e) {
-    const at = src.indexOf('\\iffalse', k);
-    if (at < 0 || at >= e) break;
-    const ls = src.lastIndexOf('\n', at) + 1;
-    if (/(^|[^\\])%/.test(src.slice(ls, at))) { k = at + 8; continue; }      // inside a comment
-    let depth = 1, q = at + 8, stop = -1, fiAt = -1, elseEnd = -1;
-    while (q < e) {
-      const c = src[q];
-      if (c === '%') { const n = src.indexOf('\n', q); q = n < 0 ? e : n; continue; }
-      if (c === '\\') {
-        let j = q + 1; while (j < e && /[A-Za-z]/.test(src[j])) j++;
-        const w = src.slice(q + 1, j);
-        if (w === 'fi') { if (--depth === 0) { stop = j; fiAt = q; break; } }
-        else if (w === 'else' && depth === 1 && elseEnd < 0) elseEnd = j;   // review: \iffalse … \else SHOWN \fi
-        else if (isIf(w)) depth++;
-        q = j > q + 1 ? j : q + 2; continue;
-      }
-      q++;
-    }
-    if (stop < 0) break;                                   // unbalanced: leave the source as it is
-    out = out || src.split('');
-    const blank = function (a, b) { for (let x = a; x < b; x++) if (out[x] !== '\n') out[x] = ' '; };
-    if (elseEnd >= 0) { blank(at, elseEnd); blank(fiAt, stop); } else blank(at, stop);
-    k = stop;
-  }
-  if (out) ctx.src = out.join('');
-}
-
-/** R222 docx mode: a key that is one macro (\def\ffile{f-exp} … \label{\ffile}, 2101.00126) is that macro's text at this point. */
-function _ipDocxKeyMacro(ctx, s) {
-  const m = /^\s*\\([A-Za-z]+)\s*$/.exec(s);
-  return m && _ipHas(ctx.macros.zero, m[1]) && !/\\/.test(ctx.macros.zero[m[1]]) ? ctx.macros.zero[m[1]] : s;
-}
-/** R222 docx mode: a label / ref key as TeX reads it — spaces and newlines collapse to one space, a space next to a brace
- * stays (2201.00104 `\label{cor:  AA 86}` is "cor: AA 86", 2110.05172 `\label{ joint-decoder objectives }` keeps both). */
-function _ipDocxKey(s) { return String(s).replace(/\s+/g, ' '); }
-/** R210 docx mode: front-matter commands — value = the line's label ('' = prints nothing in the body). */
-const _IP_DOCX_FRONT_CMDS = { address: '', curraddr: '', email: '', urladdr: '', markboth: '', markright: '', dedicatory: '', translator: '', preprint: '' /* R260: revtex report number (top right) */,
-  affiliation: '*', affil: '*', institute: '*', altaffiliation: '*', homepage: '', pacs: 'PACS', keywords: 'Keywords', subjclass: 'Mathematics Subject Classification' };
-/** R260l docx mode: thesis-class title-page fields (\advisor{…} in yalephd / harvard / mitthesis …) — label of the line
- * under the authors. \degreemonth / \degreeyear ('') are one date line ("May 2017") when there is no \date. */
-const _IP_DOCX_THESIS_META = { advisor: 'Advisor', supervisor: 'Supervisor', degree: 'Degree', department: 'Department',
-  university: 'University', school: 'School', field: 'Field', program: 'Program', degreemonth: '', degreeyear: '',
-  // R260l F5 (user 11-27): mitthesis — no label, where the class prints them: previous degrees under the author,
-  // the thesis date under the department (the class's Author signature block); \\ breaks kept
-  prevdegrees: '-', thesisdate: '-',
-  chairman: '-' };   // R260l F5b: mitthesis \chairman{name}{title} — "name, title" like the supervisor lines, no label
-/** R260l: a thesis field — not after \maketitle (the class has \let it \relax), not a name the author defined
- * (gensymb's \degree is a symbol: only `\degree{…}` with text is the field). */
-function _ipDocxThesisMeta(ctx, w, k, end) {
-  if (!ctx.docx || !_ipHas(_IP_DOCX_THESIS_META, w) || ctx.madeTitle || _ipHas(ctx.macros.zero, w) || _ipHas(ctx.macros.args, w)) return false;
-  const o = _ipReadOptional(ctx.src, k, end), g = _ipReadGroup(ctx.src, o ? o.end : k, end);
-  return !!g && !!g.body.trim();
-}
-/** R260l: a printed name LaTeX keeps in a macro (\listfigurename …) — the author's \renewcommand, else LaTeX's default. */
-function _ipDocxNameMacro(ctx, name, dflt) {
-  const m = _ipHas(ctx.macros.zero, name) ? String(ctx.macros.zero[name]) : '';
-  const s = m.replace(/\\[A-Za-z@]+\*?\s*/g, '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
-  return s || dflt;
-}
-/** R260l: a length as the epigraph package reads it — 0.42\textwidth → { f: 0.42 }, 8cm → { tw: 4535 } (twips), else null. */
-function _ipDocxLength(s) {
-  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)?)\s*(?:\\(textwidth|linewidth|columnwidth|hsize)|(pt|bp|in|cm|mm|pc|em|ex))\s*$/.exec(String(s));
-  if (!m) return null;
-  const v = m[1] === '' || m[1] === '+' ? 1 : parseFloat(m[1]);
-  if (isNaN(v)) return null;
-  if (m[2]) return { f: v };
-  const tw = { pt: 20, bp: 20.075, in: 1440, cm: 566.93, mm: 56.693, pc: 240, em: 220, ex: 100 }[m[3]];
-  return { tw: Math.round(v * tw) };
-}
-/**
- * R260l docx mode: \setlength / \addtolength / \settowidth with the length written without braces (`\setlength\epigraphwidth{0.42\textwidth}`,
- * 1801.00835: the reader skipped one group and printed "\epigraphwidth{0.42\textwidth}") — the whole assignment, no output.
- * \setlength of the epigraph width / rule is kept for the next \epigraph. Returns the index after it, or -1.
- */
-function _ipDocxLengthCmd(ctx, w, src, k, end) {
-  if (!ctx.docx || !/^(setlength|addtolength|settowidth|settoheight|settodepth)$/.test(w)) return -1;
-  const m = /^\s*(?:\{\s*\\([A-Za-z@]+)\s*\}|\\([A-Za-z@]+))/.exec(src.slice(k, Math.min(end, k + 80)));
-  if (!m) return -1;
-  const name = m[1] || m[2];
-  const g = _ipReadGroup(src, k + m[0].length, end);
-  if (!g) return -1;
-  if (w === 'setlength' && (name === 'epigraphwidth' || name === 'epigraphrule')) {
-    const ep = ctx.docx.epi || (ctx.docx.epi = { w: { f: 0.4 }, rule: 0.4 });
-    const v = _ipDocxLength(g.body);
-    if (v && name === 'epigraphwidth') ep.w = v;
-    else if (v && name === 'epigraphrule') ep.rule = v.tw !== undefined ? v.tw / 20 : 0.4;
-  }
-  return g.end;
-}
-/**
- * R260q docx mode: a line-spacing command at k (after the command word w) → { v, kind, end } or null. v = 'double' |
- * 'onehalf' | 'single' (setspace's commands: the stretch depends on the class's font size) or a number (the stretch);
- * kind 'setspace' (footnotes, floats, the title stay single) or 'raw' (\linespread / \baselinestretch: everything).
- */
-function _ipDocxSpacingCmd(src, w, k, end) {
-  if (w === 'doublespacing' || w === 'onehalfspacing' || w === 'singlespacing') return { v: w.replace(/spacing$/, ''), kind: 'setspace', end: k };
-  if (w !== 'setstretch' && w !== 'linespread' && w !== 'renewcommand' && w !== 'def') return null;
-  const s = src.slice(k, Math.min(end, k + 80));
-  let m;
-  if (w === 'setstretch' || w === 'linespread') {
-    m = /^\s*\{\s*(\d*\.?\d+)\s*\}/.exec(s);
-    if (!m) return null;
-    let e = k + m[0].length;
-    if (w === 'linespread') { const sf = /^\s*\\selectfont(?![A-Za-z])/.exec(src.slice(e, e + 20)); if (sf) e += sf[0].length; }
-    return { v: parseFloat(m[1]), kind: w === 'setstretch' ? 'setspace' : 'raw', end: e };
-  }
-  m = /^\s*(?:\{\s*\\baselinestretch\s*\}|\\baselinestretch)\s*\{\s*(\d*\.?\d+)\s*\}/.exec(s);
-  return m ? { v: parseFloat(m[1]), kind: 'raw', end: k + m[0].length } : null;
-}
-/** R260q: setspace's environments → the value of _ipDocxSpacingCmd (spacing: its {stretch} argument). */
-const _IP_DOCX_SPACING_ENVS = { doublespace: 'double', onehalfspace: 'onehalf', singlespace: 'single', 'singlespace*': 'single', spacing: 'arg' };
-/** R260l docx mode: etoolbox / xpatch patches of a command — definitions, they print nothing. Value = groups after the command. */
-const _IP_DOCX_PATCH_CMDS = { appto: 1, gappto: 1, eappto: 1, xappto: 1, preto: 1, gpreto: 1, epreto: 1, xpreto: 1,
-  apptocmd: 3, pretocmd: 3, patchcmd: 4, xapptocmd: 3, xpretocmd: 3, xpatchcmd: 4 };
-/** R260l: the end of `\appto\listoffigures{…}` / `\patchcmd{\x}{a}{b}{}{}` from k (after the command word), or -1. */
-function _ipDocxPatchEnd(ctx, w, src, k, end) {
-  if (!ctx.docx || !_ipHas(_IP_DOCX_PATCH_CMDS, w)) return -1;
-  const m = /^\s*(?:\{\s*\\[A-Za-z@]+\s*\}|\\[A-Za-z@]+)/.exec(src.slice(k, Math.min(end, k + 80)));
-  if (!m) return -1;
-  let q = k + m[0].length;
-  for (let n = 0; n < _IP_DOCX_PATCH_CMDS[w]; n++) {
-    const s = /^\s*(?:%[^\n]*\n\s*)*/.exec(src.slice(q, q + 400)); q += s ? s[0].length : 0;
-    const g = _ipReadGroup(src, q, end); if (!g) return n ? q : -1; q = g.end;
-  }
-  return q;
-}
-/** R210 docx mode: environments kept as source (pictures, code-like bodies); every other unknown environment is read as content. */
-const _IP_DOCX_OPAQUE_ENVS = { tikzpicture: 1, pgfpicture: 1, picture: 1, pspicture: 1, axis: 1, semilogyaxis: 1, loglogaxis: 1, forest: 1, xy: 1, xymatrix: 1,
-  tikzcd: 1, circuitikz: 1, feynman: 1, feynmandiagram: 1, algorithmic: 1, algorithmicx: 1, CCSXML: 1, filecontents: 1, verbatimtab: 1, minted: 1, Verbatim: 1, lstlisting: 1,
-  BVerbatim: 1, LVerbatim: 1 };   // R260h: fancyvrb's boxed / list forms are verbatim too (BVerbatim was read as text, its % as comments)
-/** R237 docx mode: definition commands (a conditional holding one is not dropped whole: the definition must run). */
-const _IP_DOCX_DEF_RE = /\\(?:def|gdef|edef|xdef|let|newcommand|renewcommand|providecommand|DeclareRobustCommand|newenvironment|newtheorem)(?![A-Za-z])/;
-/** R237 docx mode: citation commands of revtex / natbib-like packages → the command whose form they print. */
-const _IP_DOCX_CITE_ALIAS = Object.assign(Object.create(null), { onlinecite: 'citenum', newcite: 'citet', citeyearpar: 'citeyearpar',
-  citealtp: 'citealp', Citealt: 'citealt', Citealp: 'citealp', Citep: 'citep', Cite: 'Cite', citeA: 'citet', shortcite: 'shortcite' /* R242: the core decides (named style: [year]; else \cite) */, citeNP: 'citealp',
-  citenum: 'citenum' /* R244 S5: natbib's bare number (2209.00476, 1609.00077) was printed as text */,
-  // R260 D-5: biblatex — capitalised forms, \smartcite (= \autocite), \supercite, \footcite / \footcitetext, \fullcite
-  Textcite: 'textcite', Autocite: 'autocite', Parencite: 'parencite', smartcite: 'autocite', Smartcite: 'autocite', supercite: 'supercite',
-  Footcite: 'footcite', footcitetext: 'footcite', fullcite: 'cite' });
-/**
- * R237 docx mode: class commands inside an author / keyword block → how their argument prints: text after a separator
- * (', '), a superscript mark, nothing, or a labelled line. JMLR \name \addr, ACM \institution \country …, elsarticle \ead
- * \corref, imsart \fnms \snm \kwd, IEEEtran \IEEEauthorblockN / A, llncs \inst, \subjclass / \keywords met in running text.
- */
-const _IP_DOCX_AUTHOR_CMDS = Object.assign(Object.create(null), {
-  name: { args: 0, out: '' }, addr: { args: 0, out: ', ' }, AND: { args: 0, out: ', ' }, And: { args: 0, out: ', ' },
-  affiliation: { args: 1, pre: ', ' }, institution: { args: 1, pre: ', ' }, department: { args: 1, pre: ', ' }, country: { args: 1, pre: ', ' },
-  city: { args: 1, pre: ', ' }, state: { args: 1, pre: ', ' }, postcode: { args: 1, pre: ' ' }, streetaddress: { args: 1, pre: ', ' },
-  affil: { args: 1, pre: ', ' }, address: { args: 1, pre: ', ' }, institute: { args: 1, pre: ', ' }, orcid: { args: 1, drop: true },
-  ead: { args: 1, pre: ', ' }, email: { args: 1, pre: ', ' }, emails: { args: 1, pre: ', ' }, affiliations: { args: 1, pre: ', ' },
-  fnms: { args: 1, pre: '' }, snm: { args: 1, pre: '' }, surname: { args: 1, pre: '' } /* R260: revtex */, authorcr: { args: 0, out: ', ' } /* R260: authblk / KOMA line break */, corref: { args: 1, drop: true }, tnoteref: { args: 1, drop: true },
-  fnref: { args: 1, drop: true }, thanksref: { args: 1, drop: true }, thanksmark: { args: 1, drop: true }, runauthor: { args: 1, drop: true },
-  runtitle: { args: 1, drop: true }, inst: { args: 1, sup: true }, IEEEauthorblockN: { args: 1, pre: '' }, IEEEauthorblockA: { args: 1, pre: ', ', lines: true },
-  icmlauthor: { args: 2, pre: '' }, kwd: { args: 1, kwd: true }, subjclass: { args: 1, label: 'Mathematics Subject Classification: ' },
-  keywords: { args: 1, label: 'Keywords: ' }, MSC: { args: 0, out: 'MSC ' }, IEEEmembership: { args: 1, pre: ', ' }, copyrightyear: { args: 1, drop: true },
-  copyrightclause: { args: 1, drop: true }, settopmatter: { args: 1, drop: true }, ccsdesc: { args: 1, label: 'CCS Concepts: ' }, conference: { args: 1, drop: true } });
-/** R237 docx mode: picture environments met inline (cell, box, argument) → the visible marker that replaces them. */
-const _IP_DOCX_PICTURE_ENVS = { tikzpicture: '[TikZ picture]', pgfpicture: '[TikZ picture]', circuitikz: '[TikZ picture]', axis: '[TikZ picture]',
-  semilogyaxis: '[TikZ picture]', loglogaxis: '[TikZ picture]', forest: '[TikZ picture]', feynman: '[TikZ picture]', feynmandiagram: '[TikZ picture]',
-  picture: '[picture]', pspicture: '[picture]' };
-/** R260n docx mode: drawing environments met as blocks → a placeholder box (the image placeholder's), text below. */
-const _IP_DOCX_DRAWING_ENVS = { tikzpicture: 1, pgfpicture: 1, circuitikz: 1, axis: 1, semilogyaxis: 1, semilogxaxis: 1, loglogaxis: 1, polaraxis: 1,
-  groupplot: 1, forest: 1, feynman: 1, feynmandiagram: 1, picture: 1, pspicture: 1, xy: 1, xymatrix: 1, dependency: 1, asy: 1 };
-/** R260n: the drawing placeholder's text ({env} = the environment), user's words 11-27 (as "[Image: x — insert here]"). */
-const IMPORT_DRAWING_PLACEHOLDER = '[Drawing: {env} — insert image here]';
-/** R237 docx mode: wrapper environments met inline whose content is text → number of arguments after \begin{…}. */
-const _IP_DOCX_INLINE_WRAP_ENVS = { CJK: 2, 'CJK*': 2, sideways: 0, turn: 1, rotate: 1, landscape: 0, adjustbox: 1, scope: 0, spacing: 1,
-  singlespace: 0, onehalfspace: 0, doublespace: 0, small: 0, footnotesize: 0, scriptsize: 0, tiny: 0, large: 0, Large: 0, normalsize: 0 };
-/** R209 docx mode: body counter commands kept as docxmark blocks (value = number of `{}` arguments). */
-const _IP_DOCX_COUNTER_CMDS = { setcounter: 2, addtocounter: 2, numberwithin: 2, counterwithin: 2, frontmatter: 0, mainmatter: 0, backmatter: 0 };
 /** Plain-text label in front of every imported \caption paragraph (2026-10-06). */
 const IMPORT_CAPTION_PREFIX = 'Caption: ';
 
 /** Placeholder paragraph text for \tableofcontents (an add-on cannot create a TOC). ASCII ">" — Export has no symbol for ▸. */
 const IMPORT_TOC_PLACEHOLDER = '[Table of contents — insert with Insert > Table of contents]';
-
-/**
- * R260p docx mode: a paper macro in the \includegraphics file name, as defined where the figure is (2101.00126:
- * `\def\ffile{f-exp}` before each figure, `\includegraphics{\ffile}` — the box said "ffile" and the file was not looked up).
- * Argument-less macros only; an unknown one stays as written.
- */
-function _ipDocxGraphicsFile(ctx, file) {
-  if (!ctx.docx || file.indexOf('\\') < 0) return file;
-  let s = file;
-  for (let n = 0; n < 8; n++) {
-    const t = s.replace(/\\([A-Za-z@]+)\s*/g, function (m, w) { const d = ctx.macros.zero[w]; return typeof d === 'string' && d.indexOf('\\' + w) < 0 ? d : m; });
-    if (t === s) break;
-    s = t;
-  }
-  return s.trim();
-}
 /** A bold placeholder paragraph for an image we cannot place + graphics_missing (once per file). */
 function _ipGraphicsPlaceholder(ctx, pushBlock, from, to, fileName) {
   const src = ctx.src;
   const text = src.slice(from, to).trim();
   let file = fileName;
-  if (!file) { const m = /\{([^{}]*)\}\s*$/.exec(text); file = m ? _ipDocxGraphicsFile(ctx, m[1].trim()) : text; }
+  if (!file) { const m = /\{([^{}]*)\}\s*$/.exec(text); file = m ? ctx.p.text.graphicsFile(ctx, m[1].trim()) : text; }
   if (!ctx.seen.graphics[file]) { ctx.seen.graphics[file] = true; ctx.warn('graphics_missing', { file: file }, _ipLine(ctx, from)); }
   const ph = { t: 'para', align: null, runs: [{ t: 'txt', s: _ipImagePlaceholderText(file), b: true }] };
   // R210: a boxed placeholder in the Word document; R260 item 7: + the \includegraphics options and the line width, for
   // the image when the file came with the upload
-  if (ctx.docx) { const go = /^\\includegraphics\*?\s*\[([^\]]*)\]/.exec(text); ph.docx = { figure: file, gopt: go ? go[1] : '', lw: ctx.lwStack && ctx.lwStack.length ? ctx.lwStack[ctx.lwStack.length - 1] : '' }; }
+  if (ctx.p.text.placeholder) ctx.p.text.placeholder(ctx, ph, text, file);
   pushBlock(ph);
-}
-
-/**
- * R260 D-2 docx mode: \affil[m]{…} (authblk), \affiliation[m]{…} (elsarticle, revtex, acmart) and \ead[url]{…} met after an
- * \author and before the title is made → ctx.front. Returns the index after the command, or -1 (not one / not collected).
- */
-function _ipDocxFrontCollect(ctx, w, src, k, end) {
-  if (w !== 'affil' && w !== 'affiliation' && w !== 'ead' && !(w === 'address' && ctx.front && ctx.front.els)) return -1;
-  if (!ctx.front || ctx.madeTitle || src !== ctx.src || !ctx.front.authors.length) return -1;
-  const o = _ipReadOptional(src, k, end);
-  const g = _ipReadGroup(src, o ? o.end : k, end); if (!g) return -1;
-  if (w === 'ead') ctx.front.emails.push({ url: !!(o && /url/i.test(o.body)), runs: _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 }), author: ctx.front.authors.length - 1 });
-  else ctx.front.affils.push({ mark: o ? o.body.trim() : '', runs: _ipDocxAffilRuns(ctx, g), after: ctx.front.authors.length });
-  return g.end;
-}
-/** R260 D-2: an affiliation's text; elsarticle's key=value form (organization={…}, city={…}, country={…}) → its values, in order. */
-function _ipDocxAffilRuns(ctx, g) {
-  const src = ctx.src;
-  if (!/^\s*[A-Za-z]+\s*=/.test(g.body)) return _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 });
-  const out = [];
-  const piece = function (a, z) {
-    const eq = src.indexOf('=', a); if (eq < 0 || eq >= z) return;
-    let vs = eq + 1, ve = z;
-    while (vs < ve && /\s/.test(src[vs])) vs++;
-    while (ve > vs && /\s/.test(src[ve - 1])) ve--;
-    if (src[vs] === '{' && _ipGroupEnd(src, vs, ve) === ve) { vs++; ve--; }
-    const runs = _ipParseInline(ctx, vs, ve, { mode: 'heading', depth: 0 });
-    if (_ipRunsEmpty(runs)) return;
-    if (out.length) out.push({ t: 'txt', s: ', ' });
-    Array.prototype.push.apply(out, runs);
-  };
-  let d = 0, s = g.bodyStart;
-  for (let j = g.bodyStart; j < g.bodyEnd; j++) {
-    const c = src[j];
-    if (c === '\\') { j++; continue; }
-    if (c === '{') d++; else if (c === '}') d--;
-    else if (c === ',' && d === 0) { piece(s, j); s = j + 1; }
-  }
-  piece(s, g.bodyEnd);
-  return out;
-}
-/**
- * R260 D-2: the title block's lines from ctx.front → [authors line, affiliation lines…, e-mail line] (runs each), or null
- * when there is one \author and nothing collected (the old single SUBTITLE line). Marks: the authors' and affiliations'
- * own (authblk [1,2], elsarticle [a]) when the affiliations have them; else (revtex / acmart) an affiliation belongs to
- * the authors since the previous one, numbered when there are two or more.
- */
-function _ipDocxFrontLines(ctx) {
-  const F = ctx.front, A = F.authors;
-  if (!A.length || (A.length === 1 && !F.affils.length && !F.emails.length)) return null;
-  const sup = function (s) { return { t: 'txt', s: s, sup: true }; };
-  const marks = A.map(function () { return []; });
-  let affLines = [];
-  if (F.affils.some(function (f) { return f.mark; })) {
-    A.forEach(function (a, k) { if (a.mark) marks[k].push(a.mark); });
-    affLines = F.affils.map(function (f) { return (f.mark ? [sup(f.mark)] : []).concat(f.runs); });
-  } else {
-    const uniq = [], idx = [];
-    F.affils.forEach(function (f) { const key = JSON.stringify(f.runs); let n = uniq.indexOf(key); if (n < 0) { n = uniq.push(key) - 1; affLines.push(f.runs); } idx.push(n); });
-    let start = 0, cur = -1;
-    F.affils.forEach(function (f, j) {
-      if (f.after !== cur) { if (cur >= 0) start = cur; cur = f.after; }
-      for (let k = start; k < Math.min(f.after, A.length); k++) if (marks[k].indexOf(String(idx[j] + 1)) < 0) marks[k].push(String(idx[j] + 1));
-    });
-    // no numbers of ours when the source typed its own marks ($^{1}$ after the names / before the affiliations, 1506.00336)
-    const typed = function (runs) { return runs.some(function (r) { return r.t === 'eqimg' || r.sup; }); };
-    if (uniq.length < 2 || A.some(function (a) { return typed(a.runs); }) || F.affils.some(function (f) { return f.runs[0] && typed([f.runs[0]]); })) marks.forEach(function (m) { m.length = 0; });
-    else affLines = affLines.map(function (r, n) { return [sup(String(n + 1))].concat(r); });
-  }
-  const line = [];
-  A.forEach(function (a, k) {
-    if (k) line.push({ t: 'txt', s: k < A.length - 1 ? ', ' : A.length > 2 ? ', and ' : ' and ' });
-    // the affiliation marks go right after the name, before a \thanks / \corref footnote mark at its end
-    const runs = a.runs.slice(), last = runs[runs.length - 1];
-    // (a footnote marker, or a superscript mark of its own such as \footnotemark: authblk's \samethanks)
-    const fm = marks[k].length && last && last.t === 'txt' ? (last.sup ? { index: 0, 1: last.s } : /((?:D\d+\s*)+)$/.exec(last.s)) : null;
-    if (fm && last.sup) runs.pop();
-    else if (fm) runs[runs.length - 1] = Object.assign({}, last, { s: last.s.slice(0, fm.index).replace(/\s+$/, '') });
-    Array.prototype.push.apply(line, runs);
-    if (marks[k].length) line.push(sup(marks[k].join(',') + (fm ? ',' : '')));
-    if (fm) line.push(Object.assign({}, last, { s: fm[1].trim() }));
-  });
-  const plain = function (runs) { return runs.map(function (r) { return r.t === 'txt' ? r.s : ''; }).join('').replace(/[^]*/g, '').replace(/\s+/g, ' ').trim(); };
-  const mail = [];
-  [false, true].forEach(function (url) {
-    const es = F.emails.filter(function (e) { return e.url === url; }); if (!es.length) return;
-    const r = [{ t: 'txt', s: url ? 'URL: ' : 'Email: ' }];
-    es.forEach(function (e, n) {
-      if (n) r.push({ t: 'txt', s: ', ' });
-      Array.prototype.push.apply(r, e.runs);
-      const who = A.length > 1 && A[e.author] ? plain(A[e.author].runs) : '';
-      if (who) r.push({ t: 'txt', s: ' (' + who + ')' });
-    });
-    mail.push(r);
-  });
-  return [line].concat(affLines, mail);
 }
 
 /** Emits the TITLE heading (+ SUBTITLE lines for a non-empty \author / \date) at \maketitle. */
@@ -7197,7 +5970,7 @@ function _ipEmitTitle(ctx, out, pushBlock, pos) {
   if (ctx.madeTitle) return;
   ctx.madeTitle = true;
   if (ctx.title && !_ipRunsEmpty(ctx.title.runs)) pushBlock({ t: 'heading', level: 'TITLE', runs: ctx.title.runs });
-  const front = ctx.front ? _ipDocxFrontLines(ctx) : null;     // R260 D-2: authors, affiliations, e-mails
+  const front = ctx.p.frontLines ? ctx.p.frontLines(ctx) : null;     // R260 D-2: authors, affiliations, e-mails (Word)
   // R260l: thesis fields after the authors ("Advisor: …"), \degreemonth + \degreeyear as the date when there is no \date.
   // R260l F5b (user 11-27, like the class's title page): the author larger; \prevdegrees right under it (tight, body
   // size); the centred fields, then the date; \department + \thesisdate as one right-aligned block with no gap (the
@@ -7211,7 +5984,7 @@ function _ipEmitTitle(ctx, out, pushBlock, pos) {
     return said ? v : [{ t: 'txt', s: lead + ': ' }].concat(v);
   };
   (ctx.thesisMeta || []).forEach(function (m) {
-    const lead = _IP_DOCX_THESIS_META[m.cmd];
+    const lead = ctx.p.titleLabels[m.cmd];
     if (m.cmd === 'prevdegrees') { prev.push(m.runs); return; }
     if (m.cmd === 'thesisdate') { tdate.push(m.runs); return; }
     // R260l F5b (user 11-27): mitthesis \supervisor{name}{title} / \chairman{name}{title} — right-aligned blocks as
@@ -7245,7 +6018,7 @@ function _ipEmitTitle(ctx, out, pushBlock, pos) {
   for (let k = 0; k < subs.length; k++) {
     if (!subs[k].runs || _ipRunsEmpty(subs[k].runs)) continue;
     if (!ctx.metaWarned) { ctx.metaWarned = true; ctx.warn('meta_as_subtitle', {}, _ipLine(ctx, pos)); }
-    pushBlock(Object.assign({ t: 'heading', level: 'SUBTITLE', runs: subs[k].runs }, subs[k].role && ctx.docx ? { docx: { titleRole: subs[k].role } } : {}));
+    pushBlock(Object.assign({ t: 'heading', level: 'SUBTITLE', runs: subs[k].runs }, subs[k].role && ctx.p.titleRole ? ctx.p.titleRole(subs[k].role) : {}));
   }
 }
 
@@ -7291,31 +6064,14 @@ function _ipParagraphEnd(ctx, i, end) {
         if (_IP_MATH_ENVS[en.name]) { const b = _ipFindEnvEndFrom(src, en.name, en.end, end); j = b.closeEnd; continue; }
         return j;
       }
-      if (w === 'end' || w === 'item' || w === 'par' || w === 'maketitle' || w === 'tableofcontents' || w === 'caption' || (ctx.docx && w === 'subcaption') ||
-          (ctx.docx && (w === 'listoffigures' || w === 'listoftables' || w === 'epigraph' || w === 'Tree')) ||   // R260l / R260n: blocks of their own
+      if (w === 'end' || w === 'item' || w === 'par' || w === 'maketitle' || w === 'tableofcontents' || w === 'caption' ||
+          (ctx.p.parEndCmds && ctx.p.parEndCmds.test(w)) ||   // R222 / R260l / R260n: Word blocks of their own
           _IP_HEADING_CMDS[w] || _IP_PAGEBREAK_CMDS[w] || _IP_MACRO_CMDS[w] || w === 'usepackage' || w === 'documentclass' ||
           w === 'hrule' || w === 'includegraphics' || (_IP_BIB_CMDS[w] !== undefined) || (_IP_IGNORE_CMDS[w] !== undefined && _ipIsBlockOnly(w) && w !== 'noindent')) {
         return j > i ? j : j;
       }
       if (w === 'verb') { j = _ipVerbEnd(src, cw.wordEnd, end); continue; }
-      // R260l docx mode: a command patch holds the name of a block command (\appto\listoffigures{…}) — it is one unit
-      if (ctx.docx && _ipHas(_IP_DOCX_PATCH_CMDS, w)) { const pe = _ipDocxPatchEnd(ctx, w, src, cw.wordEnd, end); if (pe >= 0) { j = pe; continue; } }
-      // R222 docx mode: \subfloat[…]{\label{x}\includegraphics…} is one inline unit — the image inside must not end the
-      // paragraph in the middle of the group (2101.00114 lost the label's last character, "cona011" → "cona01")
-      if (ctx.docx && (w === 'subfloat' || w === 'subfigure')) { j = _ipSkipArgs(src, cw.wordEnd, end, 3); continue; }
-      // R237 docx mode: a \vbox / \hbox group is inline too — the \hrule of a hand-drawn QED box ended the paragraph inside it
-      if (ctx.docx && (w === 'vbox' || w === 'vtop' || w === 'hbox')) { j = _ipSkipArgs(src, cw.wordEnd, end, 1); continue; }
-      // R260g docx mode: \blfootnote's text is often several lines with blank ones (coling2020: the licence after a comment
-      // line and a blank line) — the note is one unit, a blank line inside it does not end the paragraph around it
-      // (R260h: only a group that closes — an unclosed one would take the rest of the document into the paragraph)
-      if (ctx.docx && w === 'blfootnote' && _ipGroupCloses(src, cw.next, end)) { j = _ipReadGroup(src, cw.next, end).end; continue; }
-      // R237 docx mode: a TeX conditional without definitions inside stays in the paragraph up to its \fi (the inline
-      // reader drops it whole); one with a \def keeps the old split so the definition still runs
-      if (ctx.docx && /^(ifx|ifdim|ifnum|ifcsname|ifdefined)$/.test(w)) {
-        const fi = /\\fi(?![A-Za-z])/.exec(src.slice(cw.wordEnd, Math.min(end, cw.wordEnd + 300)));
-        const span = fi ? src.slice(cw.wordEnd, cw.wordEnd + fi.index) : '';
-        if (fi && !/\\if/.test(span) && !_IP_DOCX_DEF_RE.test(span)) { j = cw.wordEnd + fi.index + 3; continue; }
-      }
+      { const q = ctx.p.parEndSkip ? ctx.p.parEndSkip(ctx, src, j, cw, w, end) : undefined; if (q !== undefined) { j = q; continue; } }   // R222–R260g: Word inline units (Word)
       j = cw.wordEnd; continue;
     }
     j++;
@@ -7345,13 +6101,13 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
   const line = _ipLine(ctx, beginPos);
 
   if (_IP_LIST_ENVS[name]) { _ipParseList(ctx, out, name, bodyStart, bodyEnd, o); return after; }
-  if (ctx.docx && name === 'longtable') { _ipDocxLongtable(ctx, bodyStart, bodyEnd, line, pushBlock); return after; }   // R260 D-3
+  { const r = ctx.p.envTable ? ctx.p.envTable(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) : undefined; if (r !== undefined) return r; }   // R260 D-3: longtable (Word)
   if (_IP_TABLE_ENVS[name]) { pushBlock(_ipParseTabular(ctx, name, bodyStart, bodyEnd, line)); return after; }
   if (_IP_FLOAT_ENVS[name]) {
     let s = bodyStart; const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end;
-    if (ctx.docx) pushBlock({ t: 'docxmark', docx: { floatStart: name.replace(/\*$/, '') } });   // R210: subfigure numbers need the float's bounds
+    if (ctx.p.floatMark) ctx.p.floatMark(pushBlock, 'floatStart', name);   // R210: subfigure numbers need the float's bounds (Word)
     _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: null, float: name });   // float: decides the caption style
-    if (ctx.docx) pushBlock({ t: 'docxmark', docx: { floatEnd: name.replace(/\*$/, '') } });
+    if (ctx.p.floatMark) ctx.p.floatMark(pushBlock, 'floatEnd', name);
     return after;
   }
   if (name in _IP_ALIGN_ENVS) {
@@ -7396,34 +6152,20 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
     const h = { t: 'heading', level: _IP_HEADING_CMDS[headingName],
                 runs: g ? _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 }) : [] };
     if (headingName !== name && _IP_HEADING_CMDS[headingName] < 4) h.numbered = false;   // \begin{section*}
-    if (ctx.docx) h.docx = { cmd: headingName, star: headingName !== name };              // R210: \begin{subsection}{…} (1901.00082)
+    if (ctx.p.heading) ctx.p.heading(h, headingName, headingName !== name);              // R210: \begin{subsection}{…} (1901.00082)
     pushBlock(h);
     ctx.stats.headings++;
     _ipParseBlocks(ctx, out, g ? g.end : s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
     return after;
   }
-  // R260l F5 docx mode: mitthesis' abstractpage = its "Abstract" page (the class wraps the abstract environment)
-  if (ctx.docx && name === 'abstractpage') name = 'abstract';
-  // R260q docx mode: setspace's environments — that line spacing for their body, the one before after it
-  if (ctx.docx && _ipHas(_IP_DOCX_SPACING_ENVS, name)) {
-    let s = bodyStart, v = _IP_DOCX_SPACING_ENVS[name];
-    if (v === 'arg') { const g = _ipReadGroup(src, s, bodyEnd); v = g && /^\s*\d*\.?\d+\s*$/.test(g.body) ? parseFloat(g.body) : null; if (g) s = g.end; }
-    if (v !== null) pushBlock({ t: 'docxmark', docx: { spacing: 'push', v: v, kind: 'setspace' } });
-    _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
-    if (v !== null) pushBlock({ t: 'docxmark', docx: { spacing: 'pop' } });
-    return after;
-  }
+  if (ctx.p.envAlias) name = ctx.p.envAlias(name);   // R260l F5: mitthesis' abstractpage = its "Abstract" page (Word)
+  { const r = ctx.p.envSpacing ? ctx.p.envSpacing(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) : undefined; if (r !== undefined) return r; }   // R260q: setspace environments (Word)
   if (name in _IP_TRANSPARENT_ENVS || _ipHas(IMPORT_LANG_NAMES, name)) {   // \begin{french}: polyglossia's form
     let s = bodyStart;
     if (name === 'otherlanguage' || name === 'otherlanguage*') { const g = _ipReadGroup(src, s, bodyEnd); if (g) s = g.end; }
     if (_ipHas(IMPORT_LANG_NAMES, name)) { const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end; }
     // R260b docx mode: a minipage's width is the \linewidth of the figures in it (nested: against the enclosing one)
-    let mpLw = false;
-    if (name === 'minipage' && ctx.lwStack) {
-      let q = s; for (let a = 0; a < 3; a++) { const op = _ipReadOptional(src, q, bodyEnd); if (!op) break; q = op.end; }
-      const wg = _ipReadGroup(src, q, bodyEnd);
-      if (wg && /width|^\s*[\d.]+\s*(pt|cm|mm|in|bp)\s*$/.test(wg.body)) { ctx.lwStack.push(_ipDocxNestLw(wg.body.trim(), ctx.lwStack[ctx.lwStack.length - 1])); mpLw = true; }
-    }
+    const mpLw = name === 'minipage' && ctx.p.minipageWidth ? ctx.p.minipageWidth(ctx, src, s, bodyEnd) : false;
     if (name === 'minipage') s = _ipSkipArgs(src, s, bodyEnd, 3);
     if (name === 'frame') { const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end; }
     const label = _IP_TRANSPARENT_ENVS[name];
@@ -7437,10 +6179,10 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
       return after;
     }
     _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
-    if (mpLw) ctx.lwStack.pop();
+    if (mpLw) ctx.p.minipageEnd(ctx);
     return after;
   }
-  if (ctx.docx && name === 'thebibliography') return _ipDocxBibliography(ctx, bodyStart, bodyEnd, o, pushBlock, after);
+  { const r = ctx.p.envBib ? ctx.p.envBib(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) : undefined; if (r !== undefined) return r; }   // R209: thebibliography (Word)
   let thmLabel = _IP_THEOREM_ENVS[name] || ctx.theoremEnvs[name];
   if (thmLabel) {
     // a \newtheorem label is LaTeX too: `{\thf Lemma}` with \thf a font switch printed
@@ -7457,7 +6199,7 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
     _ipParseBlocks(ctx, tmp, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
     let num = '';
     const counter = ctx.theoremNumbering && ctx.theoremNumbering[name];
-    if (ctx.docx) { if (ctx.docx.thm[name] && ctx.docx.thm[name].counter) num = '\uE012'; }   // R209: the writer numbers it
+    if (ctx.p.theoremNumber) num = ctx.p.theoremNumber(ctx, name);   // R209: the writer numbers it (Word)
     else if (counter) {
       ctx.theoremCounters[counter] = (ctx.theoremCounters[counter] || 0) + 1;
       num = ' ' + ctx.theoremCounters[counter];
@@ -7486,89 +6228,20 @@ function _ipHandleEnv(ctx, out, name, beginPos, argStart, end, o, pushBlock) {
         return acc;
       }, []);
     }
-    if (ctx.docx) lead.unshift({ t: 'txt', s: '\uE010T' + name + '\uE011', b: true });
+    if (ctx.p.theoremLead) ctx.p.theoremLead(lead, name);
     if (tmp.length && tmp[0].t === 'para') tmp[0].runs = lead.concat(tmp[0].runs);
     else tmp.unshift({ t: 'para', align: null, runs: lead });
-    if (ctx.docx) pushBlock({ t: 'docxmark', docx: { thm: 'start', env: name } });     // R213: a preview never cuts inside a theorem
+    if (ctx.p.theoremMark) ctx.p.theoremMark(pushBlock, 'start', name);     // R213: a preview never cuts inside a theorem (Word)
     for (let k = 0; k < tmp.length; k++) pushBlock(tmp[k]);
-    if (ctx.docx) pushBlock({ t: 'docxmark', docx: { thm: 'end' } });
+    if (ctx.p.theoremMark) ctx.p.theoremMark(pushBlock, 'end', name);
     return after;
   }
-  // R210 docx mode: an environment the parser does not know is read as content (its \caption, \label, equations count),
-  // except picture-like ones, which stay as source. algorithm / subfigure floats keep their own caption counters
-  // R237 docx mode: LaTeX's \begin{list}{label}{set-up} is a list (numbered when the label prints a counter); its set-up
-  // (\usecounter \topsep=0pt …) printed as text. trivlist (theorem / proof environments built on it) is its body.
-  if (ctx.docx && (name === 'list' || name === 'trivlist')) {
-    if (name === 'trivlist') { _ipParseBlocks(ctx, out, bodyStart, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float }); return after; }
-    const ws = function (q) { for (let m2; (m2 = /^(?:\s+|%[^\n]*(?:\n|$))/.exec(src.slice(q, q + 200))) && m2[0]; ) q += m2[0].length; return q; };
-    const gl = _ipReadGroup(src, ws(bodyStart), bodyEnd); let s = gl ? gl.end : bodyStart;
-    const gs = _ipReadGroup(src, ws(s), bodyEnd); if (gs) s = gs.end;
-    _ipParseList(ctx, out, gl && /\\(arabic|roman|Roman|alph|Alph|the[a-z]+|@arabic)/.test(gl.body) ? 'enumerate' : 'itemize', s, bodyEnd, o);
-    return after;
-  }
-  if (ctx.docx && name === 'algorithmic') {           // R222: algorithmic / algpseudocode as numbered pseudo-code lines
-    _ipDocxAlgorithmic(ctx, bodyStart, bodyEnd, pushBlock);
-    return after;
-  }
-  if (ctx.docx && name === 'subequations') {
-    // R222 docx mode: amsmath subequations — one equation number for the group (a \label right after \begin names it),
-    // the equations inside are that number + a, b, c (1601.00048 (6a), (6b))
-    pushBlock({ t: 'docxmark', docx: { subeq: 'start' } });
-    _ipParseBlocks(ctx, out, bodyStart, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
-    pushBlock({ t: 'docxmark', docx: { subeq: 'end' } });
-    return after;
-  }
-  if (ctx.docx && (name === 'subappendices' || name === 'appendices' || name === 'appendix')) {
-    // appendix package: `appendices` = \appendix for its body; `subappendices` = sections A, B … inside the current chapter / section;
-    // R222: `\begin{appendix}` (LaTeX runs \appendix for it, 2501.00718)
-    pushBlock({ t: 'docxmark', docx: name !== 'subappendices' ? { appendix: true } : { subappendix: 'start' } });
-    _ipParseBlocks(ctx, out, bodyStart, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
-    if (name === 'subappendices') pushBlock({ t: 'docxmark', docx: { subappendix: 'end' } });
-    return after;
-  }
-  if (ctx.docx && !_IP_DOCX_OPAQUE_ENVS[name.replace(/\*$/, '')]) {
-    let s = bodyStart;
-    const o1 = _ipReadOptional(src, s, bodyEnd); if (o1) s = o1.end;
-    // a width / title argument right after \begin{…} (subfigure{0.5\textwidth}, minipage, tcolorbox[…]{title})
-    const g1 = /^\s*\{/.test(src.slice(s, s + 20)) ? _ipReadGroup(src, s, bodyEnd) : null;
-    if (g1 && /^\s*[-\d.]*\s*\\?[A-Za-z]*(width|height)\b|^\s*[-\d.]+\s*(pt|cm|mm|in|em|ex)\s*$/.test(g1.body)) s = g1.end;
-    // R260 item 7: subfigure{0.45\textwidth} / minipage{…}: \linewidth inside is that width (figure sizes)
-    const lwSet = !!(g1 && s === g1.end && !/height/.test(g1.body) && ctx.front);
-    // R260b: \linewidth here is the enclosing one (a minipage{0.5\linewidth} inside a subfigure{0.4\textwidth} = 0.2\textwidth)
-    const lwSpec = lwSet ? _ipDocxNestLw(g1.body.trim(), ctx.lwStack[ctx.lwStack.length - 1]) : '';
-    if (lwSet) ctx.lwStack.push(lwSpec);
-    const base = name.replace(/\*$/, '');
-    // R222: a float the source declares (newfloat \DeclareFloatingEnvironment, float \newfloat) keeps its own counter
-    // (2001.03780 suppfigure A.1 …); the writer reads its name / numbering from the preamble
-    const declared = new RegExp('\\\\(DeclareFloatingEnvironment\\s*(\\[[^\\]]*\\])?|newfloat)\\s*\\{\\s*' + base.replace(/[^A-Za-z0-9]/g, '\\$&') + '\\s*\\}').test(src);
-    const fl = /^algorithm\d*$/.test(base) ? 'algorithm' : (base === 'subfigure' || base === 'subtable') ? base : declared ? base : /^supp(figure|table)$/.test(base) ? base.slice(4) : o.float;
-    const a2e = ctx.docx.a2e && /^(algorithm\d*|procedure|function)$/.test(base);   // R222: algorithm2e pseudo-code lines
-    if (!a2e) ctx.warn('environment_read_as_text', { env: name }, line);
-    if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: lwSet ? { floatStart: fl, lw: lwSpec } : { floatStart: fl } });
-    if (!(a2e && _ipDocxAlgo2e(ctx, s, bodyEnd, out, pushBlock, { nesting: o.nesting, float: fl, proc: /^(procedure|function)$/.test(base) ? (base === 'function' ? 'Function' : 'Procedure') : null })))
-      _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: fl });
-    if (lwSet) ctx.lwStack.pop();
-    if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: { floatEnd: fl } });
-    return after;
-  }
-  // R232 docx mode: a tikz-cd diagram written in running text (tikzcd works outside math) is a display equation —
-  // the OMML engine draws it as a matrix with arrows (user decision: option A), instead of source lines
-  if (ctx.docx && name === 'tikzcd') {
-    const lb = _ipNewBuilder();
-    _ipPushMath(ctx, lb, { latex: src.slice(beginPos, after), kind: 'bracket', display: true }, o, line);
-    out.push({ t: 'para', align: null, runs: lb.runs });
-    return after;
-  }
+  { const r = ctx.p.envContent ? ctx.p.envContent(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) : undefined; if (r !== undefined) return r; }   // R210–R237: Word environments read as content, list / trivlist, algorithmic, subequations, appendices, tikz-cd
   // unknown environment → its whole source kept as monospace lines + one warning
   ctx.warn('unknown_environment', { env: name }, line);
   ctx.stats.unknownEnvironments++;
-  // R260n docx mode: a drawing we cannot draw (forest, tikzpicture, pspicture …) — the placeholder box of a missing image,
-  // never its source in the Word body; a caption around it stays as for an image placeholder
-  if (ctx.docx && _ipHas(_IP_DOCX_DRAWING_ENVS, name.replace(/\*$/, ''))) {
-    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: IMPORT_DRAWING_PLACEHOLDER.replace('{env}', name.replace(/\*$/, '')), b: true }], docx: { drawing: name.replace(/\*$/, '') } });
-    return after;
-  }
-  _ipMonoLines(ctx, out, _ipExpandMathInText(ctx, _ipDocxKeptSource(ctx, src.slice(beginPos, after), true), line));
+  { const r = ctx.p.envDrawing ? ctx.p.envDrawing(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) : undefined; if (r !== undefined) return r; }   // R260n: a drawing the Word document cannot draw (Word)
+  _ipMonoLines(ctx, out, _ipExpandMathInText(ctx, ctx.p.text.keptSource(ctx, src.slice(beginPos, after), true), line));
   return after;
 }
 
@@ -7675,15 +6348,8 @@ function _ipParseList(ctx, out, name, bodyStart, bodyEnd, o) {
   const glyph = (env === 'enumerate' && opt) ? _ipEnumGlyph(opt.body) : null;
   const list = { t: 'list', env: env, items: [] };
   if (glyph) list.glyph = glyph;
-  if (ctx.docx && opt) list.docx = { opt: opt.body };      // R210: label= / ref= / [(a)] for what \ref prints
   const items = _ipSplitItems(ctx, s, bodyEnd);            // [{ start, end }] each starting right after \item
-  if (ctx.docx && items.length) {
-    // R222: \renewcommand{\theenumi}{…} before the first \item (1901.00082's romnum = enumerate + \theenumi (\roman{enumi}))
-    // holds for this list only
-    const head = src.slice(s, items[0].start).replace(/(^|[^\\])%[^\n]*/g, '$1');
-    const th = head.match(/\\(?:re)?newcommand\*?\s*\{?\\the(enum[iv]+)\}?\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\\def\s*\\the(enum[iv]+)\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/g);
-    if (th) list.docx = Object.assign(list.docx || {}, { the: th.join('') });
-  }
+  if (ctx.p.listMarks) ctx.p.listMarks(ctx, list, opt, src, s, items);   // R210 / R222 (Word)
   for (let k = 0; k < items.length; k++) {
     let p = items[k].start;
     const e = items[k].end;
@@ -7699,7 +6365,7 @@ function _ipParseList(ctx, out, name, bodyStart, bodyEnd, o) {
     }
     let term = (isDesc && label && label.trim()) ? [{ t: 'txt', s: label.trim() + ' ', b: true }] : [];
     // R237 docx mode: the term is read as text (bold), not its source — `\item[{$\mathbf{x^4}$}]` printed "{$\mathbf{x^4}$}"
-    if (ctx.docx && term.length) {
+    if (ctx.p.flags.termAsText && term.length) {
       const tb = _ipNewBuilder();
       _ipInlineInto(ctx, tb, src, lo.start + 1, lo.end - 1, { mode: 'item', depth: 0 }, { b: true });
       const tr = _ipFinishRuns(tb.runs).filter(function (r) { return !(r.t === 'txt' && !r.s); });
@@ -7890,90 +6556,6 @@ function _ipNextListSegment(ctx, p, e) {
 }
 
 /**
- * R260 D-3 docx mode: longtable. The body is split at \endfirsthead / \endhead / \endfoot / \endlastfoot (top level) into
- * sections; the table is written as header (the first head, else the head — once, marked to repeat on every page in Word),
- * body, foot (the last foot, else the foot — once, at the end). A \caption row becomes the table's numbered caption above
- * it (its \label names that caption); a repeated caption in the other head is dropped. Each part is parsed by
- * _ipParseTabular on a copy of the source where everything but the column spec and that part is blanked (offsets and
- * lines kept), then the rows and rules are joined.
- */
-function _ipDocxLongtable(ctx, bodyStart, bodyEnd, line, pushBlock) {
-  const src = ctx.src;
-  // the column spec: [pos]{spec}
-  let s0 = bodyStart; const op = _ipReadOptional(src, s0, bodyEnd); if (op) s0 = op.end;
-  { let q = s0; while (q < bodyEnd && /\s/.test(src[q])) q++; const g = _ipReadGroup(src, q, bodyEnd); if (g) s0 = g.end; }
-  // top-level positions: markers and row ends
-  const marks = [], rowEnds = [];
-  for (let j = s0, d = 0; j < bodyEnd; j++) {
-    const c = src[j];
-    if (c === '%') { while (j < bodyEnd && src[j] !== '\n') j++; continue; }
-    if (c === '{') { d++; continue; }
-    if (c === '}') { d--; continue; }
-    if (c !== '\\') continue;
-    if (d === 0 && src[j + 1] === '\\') { rowEnds.push(j + 2); j++; continue; }
-    const m = d === 0 ? /^\\(endfirsthead|endhead|endfoot|endlastfoot)(?![A-Za-z])/.exec(src.slice(j, j + 14)) : null;
-    if (m) { marks.push({ kind: m[1].slice(3), at: j, end: j + m[0].length }); j += m[0].length - 1; continue; }
-    j++;
-  }
-  const sec = {}; let from = s0;
-  marks.forEach(function (m) { if (!sec[m.kind]) sec[m.kind] = { start: from, end: m.at }; from = m.end; });
-  sec.body = { start: from, end: bodyEnd };
-  const head = sec.firsthead || sec.head || null, foot = sec.lastfoot || sec.foot || null;
-  // the caption row of a section → { capStart, capEnd (the \caption command), rowStart, rowEnd, star }
-  const capRow = function (S) {
-    if (!S) return null;
-    const re = /\\caption(\*?)\s*(?:\[[^\]]*\]\s*)?(?=\{)/g; re.lastIndex = S.start; let m;
-    while ((m = re.exec(src)) && m.index < S.end) {
-      const g = _ipReadGroup(src, re.lastIndex, S.end); if (!g) continue;
-      let rs = S.start; rowEnds.forEach(function (e) { if (e <= m.index && e > rs) rs = e; });
-      let re2 = S.end; for (let k = 0; k < rowEnds.length; k++) if (rowEnds[k] > g.end && rowEnds[k] <= S.end) { re2 = rowEnds[k]; break; }
-      return { star: m[1] === '*', capStart: m.index, g: g, rowStart: rs, rowEnd: re2 };
-    }
-    return null;
-  };
-  // the caption: in the head that is written (or, without heads, the body's first row); the other head's is dropped
-  const capS = head || sec.body, cap = capRow(capS);
-  const keep = function (part, extraBlank) {        // a copy of the source: spec + part, the rest blanked
-    const blank = function (a, b) { return src.slice(a, b).replace(/[^\n]/g, ' '); };
-    const cuts = [[s0, part.start], [part.end, bodyEnd]].concat(extraBlank || []).filter(function (x) { return x[1] > x[0]; }).sort(function (a, b) { return a[0] - b[0]; });
-    let out = src.slice(0, s0), at = s0;
-    cuts.forEach(function (c) { const a = Math.max(c[0], at); if (c[1] <= a) return; out += src.slice(at, a) + blank(a, c[1]); at = c[1]; });
-    return out + src.slice(at);
-  };
-  const capBlank = cap && cap.rowEnd > cap.rowStart ? [[cap.rowStart, cap.rowEnd]] : [];
-  const parse = function (part) {
-    if (!part) return null;
-    const saved = ctx.src;
-    ctx.src = keep(part, part === capS ? capBlank : []);
-    try { return _ipParseTabular(ctx, 'longtable', bodyStart, bodyEnd, line); } finally { ctx.src = saved; }
-  };
-  // the caption first (Table n, its label after it), then the table
-  if (cap) {
-    const runs = _ipParseInline(ctx, cap.g.bodyStart, cap.g.bodyEnd, { mode: 'para', depth: 0 });
-    const lr = /\\label\s*\{[^}]*\}/g; lr.lastIndex = cap.rowStart; let lm;
-    while ((lm = lr.exec(src)) && lm.index < cap.rowEnd) Array.prototype.push.apply(runs, _ipParseInline(ctx, lm.index, lm.index + lm[0].length, { mode: 'para', depth: 0 }));
-    pushBlock(cap.star ? { t: 'para', align: 'center', runs: runs } : { t: 'para', align: 'center', runs: runs, docx: { cap: 'table' } });
-  }
-  const n0 = ctx.stats.tables;
-  const parts = [parse(head), parse(sec.body), parse(foot)];
-  ctx.stats.tables = n0 + 1;
-  const t = parts[1];
-  t.n = n0 + 1;
-  const rows = [], rules = [];
-  let carry = [], hdr = 0;
-  parts.forEach(function (p, k) {
-    if (!p) return;
-    p.rows.forEach(function (r, i) { rows.push(r); rules.push(carry.concat(p.docx.rules[i] || [])); carry = []; });
-    if (k === 0) hdr = rows.length;
-    carry = carry.concat(p.docx.tail || []);
-    if (p.irregular) t.irregular = true;
-  });
-  t.rows = rows; t.docx.rules = rules; t.docx.tail = carry;
-  if (hdr) t.docx.headerRows = hdr;
-  pushBlock(t);
-}
-
-/**
  * tabular body → Table block. Rows split on `\\` and cells on `&` at depth 0;
  * `\hline` & friends dropped. `\multicolumn{n}{spec}{body}` → body + n−1 empty cells,
  * `\multirow{n}{w}{body}` → body; either sets table_merge_flattened (once per table).
@@ -7986,19 +6568,19 @@ function _ipParseTabular(ctx, name, bodyStart, bodyEnd, line) {
   let s = bodyStart, spec = null;
   for (let a = 0; a < 3; a++) {
     // R237 docx mode: `\begin{tabular}⏎{|l|l|}` / `⏎[c]{…}` — a line break before the spec (2201.00083, 2001.00578 printed the spec)
-    if (ctx.docx && spec === null) { let q = s; while (q < bodyEnd && /\s/.test(src[q])) q++; if (src[q] === '{' || src[q] === '[') s = q; }
+    if (ctx.p.flags.tableSpecLines && spec === null) { let q = s; while (q < bodyEnd && /\s/.test(src[q])) q++; if (src[q] === '{' || src[q] === '[') s = q; }
     const opt = _ipReadOptional(src, s, bodyEnd);
     if (opt) { s = opt.end; continue; }
     const g = _ipReadGroup(src, s, bodyEnd);
     if (g && !/[&\n]|\\\\/.test(g.body)) { s = g.end; spec = g.body; continue; }
     // R237 docx mode: a column spec written over several lines (`|>{\centering\arraybackslash}m{.15\linewidth}|⏎…`)
-    if (g && ctx.docx && (spec === null || /width|^[\d.]+\s*(pt|cm|mm|in|em)$/.test(spec)) && !/[&]|\\\\/.test(g.body) && /^[\s|lcrpmbXSl>{}<@!*\d.,;:=()\-\\A-Za-z]*$/.test(g.body.replace(/%[^\n]*/g, ''))) {
+    if (g && ctx.p.flags.tableSpecLines && (spec === null || /width|^[\d.]+\s*(pt|cm|mm|in|em)$/.test(spec)) && !/[&]|\\\\/.test(g.body) && /^[\s|lcrpmbXSl>{}<@!*\d.,;:=()\-\\A-Za-z]*$/.test(g.body.replace(/%[^\n]*/g, ''))) {
       s = g.end; spec = g.body.replace(/%[^\n]*/g, '').replace(/\s+/g, ''); continue;
     }
     break;
   }
   // R210 docx mode: rules (\hline, booktabs, \cline) before each row, spans and the column spec for the Word table
-  const dx = ctx.docx ? { spec: spec, rules: [], tail: [] } : null;
+  const dx = ctx.p.table ? ctx.p.table.start(spec) : null;
   let pending = [];
   let rowsSrc = _ipSplitTop(ctx, s, bodyEnd, '\\\\');
   // R237 docx mode: \tabularnewline ends a row like `\\` (1601.00087 printed it, and the next row ran into the cell)
@@ -8017,7 +6599,7 @@ function _ipParseTabular(ctx, name, bodyStart, bodyEnd, line) {
         while (q < t2.length && /\s/.test(t2[q])) q++;
         const hm = /^\\(hline|toprule|midrule|bottomrule|cline\{[^}]*\})/.exec(t2.slice(q));
         if (hm) { xr.push(hm[1]); q += hm[0].length; continue; }
-        const xm = _ipDocxRuleAt(t2.slice(q, q + 240), r > 0); if (xm) { if (xm.rule) xr.push(xm.rule); q += xm.len; continue; }
+        const xm = ctx.p.table.ruleAt(t2.slice(q, q + 240), r > 0); if (xm) { if (xm.rule) xr.push(xm.rule); q += xm.len; continue; }
         break;
       }
       if (q >= t2.length && xr.length && !/\\(noalign|endhead|endfoot)/.test(t2)) {
@@ -8048,7 +6630,7 @@ function _ipParseTabular(ctx, name, bodyStart, bodyEnd, line) {
         if (m && m.index === cStart) { if (dx && c === 0) pending.push(m[1]); cStart = ruleRe.lastIndex; continue; }
         // R237 docx mode: comment lines, booktabs \cmidrule / \addlinespace / \specialrule, \hhline, \rowcolor, \bigstrut and a
         // row's `\\[0.5ex]` spacing printed as text before the cell
-        const xm = dx ? _ipDocxRuleAt(src.slice(cStart, Math.min(cEnd, cStart + 240)), c === 0 && r > 0) : null;
+        const xm = dx ? ctx.p.table.ruleAt(src.slice(cStart, Math.min(cEnd, cStart + 240)), c === 0 && r > 0) : null;
         if (xm) { if (c === 0 && xm.rule) pending.push(xm.rule); cStart += xm.len; continue; }
         break;
       }
@@ -8059,14 +6641,9 @@ function _ipParseTabular(ctx, name, bodyStart, bodyEnd, line) {
         flattened = true;
         const body = _ipUnwrapMerge(src, cStart, cEnd);
         const cell = { runs: body ? _ipCellRuns(ctx, body.start, body.end) : [] };
-        if (dx) {
-          const mcs = /^\s*\\multicolumn\s*\{\s*\d+\s*\}\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/.exec(cellText);
-          cell.docx = { colSpan: mc ? (parseInt(mc[1], 10) || 1) : 1, rowSpan: mr ? (parseInt(mr[2], 10) || 1) : 1, spec: mcs ? mcs[1] : null };
-          // \multicolumn{2}{c}{\multirow{3}{*}{x}}: both
-          const inner = mc && /\\multirow\s*(\[[^\]]*\]\s*)?\{\s*(\d+)\s*\}/.exec(cellText); if (inner) cell.docx.rowSpan = parseInt(inner[2], 10) || 1;
-        }
+        if (dx) ctx.p.table.span(cell, cellText, mc, mr);
         cells.push(cell);
-        if (mc) { const span = parseInt(mc[1], 10) || 1; for (let x = 1; x < span; x++) cells.push(dx ? { runs: [], docx: { covered: true } } : { runs: [] }); }
+        if (mc) { const span = parseInt(mc[1], 10) || 1; for (let x = 1; x < span; x++) cells.push(dx ? ctx.p.table.covered() : { runs: [] }); }
       } else {
         cells.push(_ipCellObject(ctx, cStart, cEnd));
       }
@@ -8080,26 +6657,8 @@ function _ipParseTabular(ctx, name, bodyStart, bodyEnd, line) {
   for (let r = 0; r < rows.length; r++) if (rows[r] && rows[r].length > width) width = rows[r].length;
   for (let r = 0; r < rows.length; r++) if (!rows[r]) { rows[r] = []; for (let x = 0; x < width; x++) rows[r].push({ runs: [] }); }
   if (flattened && !dx) ctx.warn('table_merge_flattened', { n: n }, line);
-  if (dx) { dx.tail = pending; return { t: 'table', n: n, rows: rows, irregular: irregular, docx: dx }; }
+  if (dx) { dx.tail = pending; return ctx.p.table.done({ t: 'table', n: n, rows: rows, irregular: irregular }, dx); }
   return { t: 'table', n: n, rows: rows, irregular: irregular };
-}
-
-/**
- * R237 docx mode: a table rule / spacing command at the start of `s` that the R210 rule list does not know → { len, rule }
- * (rule: what the Word table draws — \cmidrule{a-b} as cline{a-b}, \specialrule / \Xhline as hline — or null), else null.
- * rowStart: the cell opens a row after `\\`, where `[0.5ex]` is the row's spacing argument.
- */
-function _ipDocxRuleAt(s, rowStart) {
-  let m = /^%[^\n]*(?:\n|$)/.exec(s);
-  if (m) return { len: m[0].length, rule: null };
-  m = /^\\cmidrule\s*(?:\[[^\]]*\])?\s*(?:\([^)]*\))?\s*(?:\{\s*(\d+)\s*-\s*(\d+)\s*\}|(\d+)\s*-\s*(\d+))/.exec(s);
-  if (m) return { len: m[0].length, rule: 'cline{' + (m[1] || m[3]) + '-' + (m[2] || m[4]) + '}' };
-  m = /^\\(?:specialrule\s*\{[^{}]*\}\s*\{[^{}]*\}\s*\{[^{}]*\}|Xhline\s*\{[^{}]*\})/.exec(s);
-  if (m) return { len: m[0].length, rule: 'hline' };
-  m = /^\\(?:(?:addlinespace|bigstrut)(?![A-Za-z])\s*(?:\[[^\]]*\])?|(?:morecmidrules|hdashline|firsthline|lasthline|tabularnewline)(?![A-Za-z])|(?:hhline|cdashline|arrayrulecolor)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}|rowcolor\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}(?:\s*\[[^\]]*\]){0,2})/.exec(s);
-  if (m) return { len: m[0].length, rule: null };
-  if (rowStart) { m = /^\[\s*-?[\d.]+\s*(?:pt|ex|em|mm|cm|in|bp)\s*\]/.exec(s); if (m) return { len: m[0].length, rule: null }; }
-  return null;
 }
 
 /**
@@ -8240,7 +6799,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
     if (ch === '%') {
       const c0 = i; while (i < end && src[i] !== '\n') i++; if (src === ctx.src) _ipNoteComment(ctx, c0, i);
       // R260j docx: as in TeX the comment also takes its line break and the next line's indent — `alpha%⏎beta` is "alphabeta"
-      if (ctx.docx && i < end) { i++; while (i < end && (src[i] === ' ' || src[i] === '\t')) i++; }
+      if (ctx.p.flags.commentEatsBreak && i < end) { i++; while (i < end && (src[i] === ' ' || src[i] === '\t')) i++; }
       continue;
     }
     if (ch === '\n') { b.space(attrs); i++; while (i < end && (src[i] === ' ' || src[i] === '\t' || src[i] === '\n')) i++; continue; }
@@ -8251,7 +6810,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       const inner = _ipCopyAttrs(attrs);
       // R260o docx mode: a group the paragraph end cuts open (`{\small\setlength{…}{…}` — \setlength ends the paragraph) has
       // no '}' before end: its body runs to end (e - 1 cut the last letter, "\smal" unknown in 11 papers)
-      const shut = !ctx.docx || _ipGroupCloses(src, i, end);
+      const shut = !ctx.p.flags.openGroups || _ipGroupCloses(src, i, end);
       _ipInlineInto(ctx, b, src, i + 1, shut ? Math.max(i + 1, e - 1) : e, o, inner);
       i = e; continue;
     }
@@ -8289,10 +6848,10 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         }
         if (IMPORT_ACCENTS[d] && !/[A-Za-z]/.test(d)) {
           const acc = _ipReadAccent(src, i + 2, end);
-          if (acc && ctx.docx) acc.base = _ipDotless(acc.base);   // R237: \'{\i} = í (the base printed as "\i")
+          if (acc && ctx.p.flags.dotlessI) acc.base = _ipDotless(acc.base);   // R237: \'{\i} = í (the base printed as "\i")
           if (acc) { b.push(_ipCompose(acc.base, IMPORT_ACCENTS[d], d), attrs); i = acc.end; continue; }
           // R237 docx mode: \'\i (no braces) = í
-          const dl = ctx.docx ? /^\\([ij])(?![A-Za-z])/.exec(src.slice(i + 2, i + 5)) : null;
+          const dl = ctx.p.flags.dotlessI ? /^\\([ij])(?![A-Za-z])/.exec(src.slice(i + 2, i + 5)) : null;
           if (dl) { b.push(_ipCompose(dl[1], IMPORT_ACCENTS[d], d), attrs); i += 2 + dl[0].length; continue; }
         }
         if (Object.prototype.hasOwnProperty.call(IMPORT_CONTROL_SYMBOLS, d)) { b.push(IMPORT_CONTROL_SYMBOLS[d], attrs); i += 2; continue; }
@@ -8321,19 +6880,8 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
           let s0 = en.end;
           if (en.name === 'otherlanguage' || en.name === 'otherlanguage*') { const g0 = _ipReadGroup(src, s0, bounds.closeStart); if (g0) s0 = g0.end; }
           _ipInlineInto(ctx, b, src, s0, bounds.closeStart, o, _ipCopyAttrs(attrs));
-        } else if (ctx.docx && _ipHas(_IP_DOCX_INLINE_WRAP_ENVS, en.name)) {
-          // R237: wrappers whose content is text (CJK, sideways, turn …) met inline: the content after their arguments
-          const s0 = _ipSkipArgs(src, en.end, bounds.closeStart, _IP_DOCX_INLINE_WRAP_ENVS[en.name]);
-          _ipInlineInto(ctx, b, src, s0, bounds.closeStart, o, _ipCopyAttrs(attrs));
-        } else if (ctx.docx && /^(tikzcd|xy)$/.test(en.name)) {
-          // R237: a commutative diagram in a cell / argument is drawn like one in an equation (R232 option A)
-          _ipPushMath(ctx, b, { latex: src.slice(i, bounds.closeEnd), kind: 'bracket', display: false }, o, lineOf(i));
-        } else if (ctx.docx && _IP_DOCX_PICTURE_ENVS[en.name.replace(/\*$/, '')]) {
-          // R237: a picture inside a table cell / box / heading cannot be drawn: a visible marker (as inside equations),
-          // never its source as text (1901.00093: 6 tikzpictures in a tabular printed 400 commands)
-          ctx.warn('tikz_not_converted', {}, lineOf(i));
-          const it = _ipCopyAttrs(attrs); it.i = true;
-          b.push(_IP_DOCX_PICTURE_ENVS[en.name.replace(/\*$/, '')], it);
+        } else if (ctx.p.inlineEnv && ctx.p.inlineEnv(ctx, b, src, i, en, bounds, o, attrs, lineOf)) {
+          // R237: Word environments met inline (wrappers, diagrams, pictures)
         } else if (_IP_VERBATIM_ENVS[en.name]) {
           ctx.warn('verbatim_as_mono', {}, lineOf(i));
           const mono = _ipCopyAttrs(attrs); mono.mono = true;
@@ -8342,7 +6890,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
           ctx.warn('unknown_environment', { env: en.name }, lineOf(i));
           ctx.stats.unknownEnvironments++;
           const mono = _ipCopyAttrs(attrs); mono.mono = true;
-          b.push(_ipDocxKeptSource(ctx, src.slice(i, bounds.closeEnd)).replace(/\n/g, ' '), mono);
+          b.push(ctx.p.text.keptSource(ctx, src.slice(i, bounds.closeEnd)).replace(/\n/g, ' '), mono);
         }
         i = bounds.closeEnd; continue;
       }
@@ -8350,7 +6898,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       if (w === 'item') {
         // R237 docx mode: `\item[label]` met as text (trivlist-based theorem / proof environments: \item[\hskip \labelsep {\bfseries X}])
         // is its label then a space, not "[label]"
-        const io = ctx.docx ? _ipReadOptional(src, k, end) : null;
+        const io = ctx.p.flags.itemLabel ? _ipReadOptional(src, k, end) : null;
         if (io) { _ipInlineInto(ctx, b, src, io.start + 1, io.end - 1, o, attrs); b.space(attrs); i = io.end; continue; }
         i = k; continue;
       }
@@ -8366,107 +6914,7 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, _ipCopyAttrs(attrs));
         i = g.end; continue;
       }
-      if (ctx.docx && w === 'ifthenelse') {
-        // R210 docx mode: \ifthenelse{\equal{a}{b}}{yes}{no} (inside user macros like \lem[key]{…}) — the branch TeX takes
-        const g1 = _ipReadGroup(src, k, end), g2 = g1 && _ipReadGroup(src, g1.end, end), g3 = g2 && _ipReadGroup(src, g2.end, end);
-        if (!g3) { i = k; continue; }
-        const eq = /^\s*\\equal\s*\{([^{}]*)\}\s*\{([^{}]*)\}\s*$/.exec(g1.body);
-        const pick = eq ? (eq[1].trim() === eq[2].trim() ? g2 : g3) : g3;
-        if (!eq) ctx.warn('ifthenelse_guess', {}, lineOf(i));
-        _ipInlineInto(ctx, b, src, pick.bodyStart, pick.bodyEnd, o, _ipCopyAttrs(attrs));
-        i = g3.end; continue;
-      }
-      if (w === 'address' && o.mode !== 'heading' && ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, k, end); if (fc >= 0) { i = fc; continue; } }   // R260 D-2 (elsarticle)
-      if (ctx.docx && _IP_DOCX_FRONT_CMDS[w] === '') {
-        // R210 docx mode: \address{…} / \email{…} / \markboth{…}{…} inside a paragraph print nothing in the body
-        let k2 = k; const o0 = _ipReadOptional(src, k2, end); if (o0) k2 = o0.end;
-        const g = _ipReadGroup(src, k2, end); if (!g) { i = k2; continue; }
-        k2 = g.end;
-        if (w === 'markboth') { const g2 = _ipReadGroup(src, k2, end); if (g2) k2 = g2.end; }
-        i = k2; continue;
-      }
-      if (ctx.docx && (w === 'subfloat' || w === 'subfigure')) {   // R222: + the subfigure package's \subfigure[…]{…} (1801.00382)
-        // subfig: \subfloat[caption]{body} — a subfigure number (a), its caption, then the body
-        let k2 = k; const oc = _ipReadOptional(src, k2, end); if (oc) k2 = oc.end;
-        const oc2 = _ipReadOptional(src, k2, end); if (oc2) k2 = oc2.end;
-        const g = _ipReadGroup(src, k2, end); if (!g) { i = k2; continue; }
-        b.push('\uE010Ksubfloat\x1f' + (o.float && /table/.test(o.float) ? 'subtable' : 'subfigure') + '\uE011', attrs);
-        if (oc && oc.body.trim()) { b.push(' ', attrs); _ipInlineInto(ctx, b, src, oc.start + 1, oc.end - 1, o, _ipCopyAttrs(attrs)); b.push(' ', attrs); }
-        _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, _ipCopyAttrs(attrs));
-        i = g.end; continue;
-      }
-      if (ctx.docx && (w === 'setcounter' || w === 'addtocounter')) {
-        // R222 docx mode: a counter change inside a paragraph (2001.00134 "\addtocounter{equation}{-1}% …" before the
-        // next display) keeps its place in the text for the writer's counters
-        const g1 = _ipReadGroup(src, k, end); const g2 = g1 && _ipReadGroup(src, g1.end, end);
-        if (!g2) { i = k; continue; }
-        b.push('\uE010S' + w + '\x1f' + g1.body.trim() + '\x1f' + g2.body.trim() + '\uE011', attrs);
-        i = g2.end; continue;
-      }
-      if (ctx.docx && w === 'appendix') {
-        // R222: \appendix inside a paragraph (2101.02546, after \fancyhead[…]{}); not as the argument of a hook or a
-        // definition (2601.05515 `\appto\appendix{…}`)
-        if (!/\\(appto|preto|gappto|gpreto|let|def|gdef|edef|xdef|(re|provide)?newcommand\*?|g@addto@macro|apptocmd|pretocmd|patchcmd)\s*\{?\s*$/.test(src.slice(Math.max(0, i - 40), i)))
-          b.push('\uE010A\uE011', attrs);
-        i = k; continue;
-      }
-      if (ctx.docx && (w === 'refstepcounter' || w === 'stepcounter')) {
-        const g = _ipReadGroup(src, k, end); if (!g) { i = k; continue; }
-        b.push('\uE010K' + w + '\x1f' + g.body.trim() + '\uE011', attrs);
-        i = g.end; continue;
-      }
-      if (ctx.docx && /^the[A-Za-z]+$/.test(w) && ctx.docx.counters[w.slice(3)]) {
-        b.push('\uE010N' + w.slice(3) + '\uE011', attrs);
-        i = k; continue;
-      }
-      // R232 docx mode: \hbox to3em{…} / \hbox spread 2pt{…} / \makebox[w][pos]{…}: the box spec is not text
-      if (ctx.docx && (w === 'hbox' || w === 'makebox')) {
-        let q = k;
-        if (w === 'hbox') { const sp = /^\s*(to|spread)\s*-?[\d.]*\s*(pt|em|ex|mm|cm|in|bp|pc)?/.exec(src.slice(q, q + 24)); if (sp) q += sp[0].length; }
-        else { for (let n = 0; n < 2; n++) { const op = _ipReadOptional(src, q, end); if (!op) break; q = op.end; } }
-        const g = _ipReadGroup(src, q, end);
-        // \hbox{\rlap{$\sqcap$}$\sqcup$}: the plain-TeX QED square (\squareforqed) — one □, not two overlapped glyphs
-        if (g && /^\s*\\rlap\s*\{\s*\$\\sqcap\$\s*\}\s*\$\\sqcup\$\s*$/.test(g.body)) { b.push('□', attrs); i = g.end; continue; }
-        if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; continue; }
-      }
-      // R232 docx mode: \rlap{…} / \llap{…} in text: the content (the zero-width overlap is a layout detail)
-      if (ctx.docx && (w === 'rlap' || w === 'llap' || w === 'clap')) {
-        const g = _ipReadGroup(src, k, end);
-        if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; continue; }
-      }
-      // R237 docx mode: colour — \textcolor[m]{c}{x} and \color[m]{c} (to the end of the group) give a coloured run;
-      // \colorbox / \fcolorbox keep their text; colour definitions and table shading print nothing
-      if (ctx.docx && /^(textcolor|color|colorbox|fcolorbox|definecolor|colorlet|rowcolor|cellcolor|columncolor|pagecolor)$/.test(w)) {
-        let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
-        const gc = _ipReadGroup(src, q, end);
-        if (gc) {
-          q = gc.end;
-          if (w === 'definecolor' || w === 'colorlet') { i = _ipSkipArgs(src, q, end, w === 'definecolor' ? 2 : 1); continue; }
-          if (w === 'rowcolor' || w === 'cellcolor' || w === 'columncolor' || w === 'pagecolor') {
-            for (let n = 0; n < 2; n++) { const oo = _ipReadOptional(src, q, end); if (!oo) break; q = oo.end; }   // [left][right] overhangs
-            i = q; continue;
-          }
-          if (w === 'fcolorbox') { const g2 = _ipReadGroup(src, q, end); if (g2) q = g2.end; }
-          const hex = (w === 'textcolor' || w === 'color') ? _ipDocxColor(ctx, op ? op.body : null, gc.body) : null;
-          if (w === 'color') { attrs.color = hex; if (!hex) delete attrs.color; i = q; continue; }
-          const gx = _ipReadGroup(src, q, end);
-          if (gx) {
-            const inner = _ipCopyAttrs(attrs); if (hex) inner.color = hex; else if (w === 'textcolor') delete inner.color;
-            _ipInlineInto(ctx, b, src, gx.bodyStart, gx.bodyEnd, o, inner);
-            i = gx.end; continue;
-          }
-        }
-      }
-      // R237 docx mode: a box drawn from rules and kerns only (\vbox{\hrule\hbox{\vrule\kern3pt…}\hrule}: the hand-made QED
-      // square, 1301.0722 / 2201.00816) is □; any other \vbox / \vtop is its content
-      if (ctx.docx && (w === 'vbox' || w === 'vtop' || w === 'hbox')) {
-        const g = _ipReadGroup(src, k, end);
-        if (g) {
-          const rest = g.body.replace(/\\(?:hrule|vrule|kern|hbox|vbox|hfil|hss|vss|vfil|hskip|vskip|null|relax)(?![A-Za-z])|(?:width|height|depth)|(?:true)?(?:pt|pc|em|ex|mm|cm|in|bp)\b|[-\d.{}\s=]/g, '');
-          if (!rest && /\\[hv]rule/.test(g.body)) { b.push('□', attrs); i = g.end; continue; }
-          if (w !== 'hbox') { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; continue; }
-        }
-      }
+      { const j = ctx.p.inline.text ? ctx.p.inline.text(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) : undefined; if (j !== undefined) { i = j; continue; } }   // R210 / R222 / R232 / R237 (Word)
       // formatting with one argument
       if (Object.prototype.hasOwnProperty.call(_IP_FORMAT_CMDS, w)) {
         const attr = _IP_FORMAT_CMDS[w];
@@ -8497,21 +6945,13 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         b.push(_ipUnescapeUrl(g.body), inner);
         i = g.end; continue;
       }
-      // R237 docx mode: \path{doi:…} (elsarticle .bbl) / \nolinkurl{…}: the string as written, in monospace
-      if (ctx.docx && (w === 'path' || w === 'nolinkurl')) {
-        const g = _ipReadGroup(src, k, end); if (!g) { i = k; continue; }
-        const mono = _ipCopyAttrs(attrs); mono.mono = true;
-        b.push(_ipUnescapeUrl(g.body), mono);
-        i = g.end; continue;
-      }
+      { const j = ctx.p.inline.path ? ctx.p.inline.path(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) : undefined; if (j !== undefined) { i = j; continue; } }   // R237 (Word)
       // R237 docx mode: elsarticle / imsart author notes (\cortext \fntext \tnotetext \thankstext) are footnotes like \thanks
-      if (w === 'footnote' || w === 'thanks' || w === 'footnotetext' || (ctx.docx && /^(cortext|fntext|tnotetext|thankstext)$/.test(w))) {
+      if (w === 'footnote' || w === 'thanks' || w === 'footnotetext' || (ctx.p.noteCmds && ctx.p.noteCmds.test(w))) {
         const opt = _ipReadOptional(src, k, end); if (opt) k = opt.end;
         const g = _ipReadGroup(src, k, end); if (!g) { i = k; continue; }
         // R260 D-2: a \cortext / \fntext placed at its author by \corref / \fnref prints nothing here (once only)
-        const ntk = ctx.front && opt && (w === 'cortext' || w === 'fntext') ? ctx.front.notes[w + ':' + opt.body.trim()] : null;
-        if (ntk && ntk.used) { i = g.end; continue; }
-        if (ntk) ntk.used = true;
+        if (ctx.p.noteOnce && ctx.p.noteOnce(ctx, w, opt)) { i = g.end; continue; }   // R260 D-2 (Word)
         const n = ctx.footnotes.length + 1;
         const fb = _ipNewBuilder();
         _ipInlineInto(ctx, fb, src, g.bodyStart, g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
@@ -8519,10 +6959,10 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         ctx.stats.footnotes++;
         ctx.warn('footnote_inlined', { n: n }, lineOf(i));
         // R222 docx mode: a marker of its own — a hand-typed "[1]" in the text must not become footnote 1 (review)
-        b.push(ctx.docx ? '\uE010D' + n + '\uE011' : '[' + n + ']', attrs);
+        b.push(ctx.p.text.noteMark(n), attrs);
         i = g.end; continue;
       }
-      if (_IP_CITE_CMDS[w] || (ctx.docx && _ipHas(_IP_DOCX_CITE_ALIAS, w))) {
+      if (_IP_CITE_CMDS[w] || (ctx.p.citeAlias && _ipHas(ctx.p.citeAlias, w))) {
         // \cite[post]{k} / \cite[pre][post]{k} (natbib): the notes stay as text around the
         // [@k] marker (corpus 16: "p. 5" vanished silently) — the marker itself has no note field
         let k2 = k;
@@ -8532,22 +6972,10 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         const g = _ipReadGroup(src, k2, end); if (!g) { i = k2; continue; }
         if (w !== 'nocite') {
           const keys = g.body.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s; });
-          const nt = ctx.docx ? function (s) { return _ipDocxNoteText(ctx, s); } : _ipNoteText;
+          const nt = ctx.p.text.noteText(ctx);
           const pre  = notes.length === 2 ? nt(notes[0]) : '';
           const post = notes.length === 2 ? nt(notes[1]) : (notes.length === 1 ? nt(notes[0]) : '');
-          if (ctx.docx) {
-            const cmd = _IP_DOCX_CITE_ALIAS[w] || w;
-            const mk = '\uE010C' + (cmd === 'footcite' ? 'cite' : cmd) + '\x1f' + keys.join(',') + '\x1f' + pre + '\x1f' + post + '\x1f' + lineOf(i) + '\uE011';   // R210: + source line
-            if (cmd === 'footcite' && o.mode !== 'footnote') {
-              // R260 D-5: biblatex \footcite{k} \u2014 a footnote holding the citation (in a footnote already: the citation)
-              const n = ctx.footnotes.length + 1;
-              ctx.footnotes.push({ n: n, runs: [{ t: 'txt', s: mk + '.' }] });
-              ctx.stats.footnotes++;
-              b.push('\uE010D' + n + '\uE011', attrs);
-            } else b.push(mk, attrs);
-            ctx.stats.citations++;
-            i = g.end; continue;
-          }
+          if (ctx.p.cite) { ctx.p.cite(ctx, b, w, keys, pre, post, o, attrs, lineOf(i)); i = g.end; continue; }   // R210 (Word)
           // one key with a postnote → the locator form [@k, note], which Export writes back as
           // \cite[note]{k} — "[1, 5]" stays "[1, 5]" (R70 #7; the text form "[@k] (5)" came back as
           // \cite{k} (5) and printed "[1] (5)"). Several keys, a prenote, or a note that would break
@@ -8569,17 +6997,17 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       }
       if (_IP_REF_CMDS[w]) {
         const g = _ipReadGroup(src, k, end); if (!g) { i = k; continue; }
-        const key = ctx.docx ? _ipDocxKey(_ipDocxKeyMacro(ctx, g.body)) : g.body.trim();
+        const key = ctx.p.text.key(ctx, g.body);
         ctx.warn('ref_as_text', { key: key }, lineOf(i));
         // R231: \cref{a,b,c} (cleveref) is one reference per key \u2014 the converter splits the key list when the whole
         // string is not itself a label (2601.05515: \label{lem:\u2026rigid, unitary tensor cat} holds a comma)
-        b.push(ctx.docx ? '\uE010R' + w + '\x1f' + key + '\x1f' + lineOf(i) + '\uE011' : '[ref:' + key + ']', attrs);   // R210: + source line
+        b.push(ctx.p.text.refMark(w, key, lineOf(i)), attrs);   // R210: + source line (Word)
         i = g.end; continue;
       }
       if (w === 'label') {
         const g = _ipReadGroup(src, k, end); if (!g) { i = k; continue; }
-        const key = ctx.docx ? _ipDocxKey(_ipDocxKeyMacro(ctx, g.body)) : g.body.trim();
-        if (ctx.docx) b.push('\uE010L' + key + '\uE011', attrs);
+        const key = ctx.p.text.key(ctx, g.body);
+        if (ctx.p.text.labelMark) b.push(ctx.p.text.labelMark(key), attrs);
         if (!ctx.seen.label[key]) { ctx.seen.label[key] = true; ctx.warn('label_dropped', { key: key }, lineOf(i)); }
         i = g.end;
         while (i < end && (src[i] === ' ' || src[i] === '\t')) i++;
@@ -8615,14 +7043,10 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
       if (w === 'includegraphics') {
         const k2 = _ipGraphicsEnd(ctx, src, k, end);
         const text = src.slice(i, k2).trim();
-        const mm = /\{([^{}]*)\}\s*$/.exec(text); const file = mm ? _ipDocxGraphicsFile(ctx, mm[1].trim()) : text;
+        const mm = /\{([^{}]*)\}\s*$/.exec(text); const file = mm ? ctx.p.text.graphicsFile(ctx, mm[1].trim()) : text;
         if (!ctx.seen.graphics[file]) { ctx.seen.graphics[file] = true; ctx.warn('graphics_missing', { file: file }, lineOf(i)); }
-        // R260 item 7 docx mode: a marker (file, options, line width) — the core places the image or the same bold placeholder
-        if (ctx.docx && ctx.lwStack && !/[\x1f-]/.test(file)) {
-          const go = /^\\includegraphics\*?\s*\[([^\]]*)\]/.exec(text);
-          b.push('G' + file + '\x1f' + (go ? go[1].replace(/[\x1f-]/g, '') : '') + '\x1f' + (ctx.lwStack.length ? ctx.lwStack[ctx.lwStack.length - 1] : '') + '', attrs);
-          i = k2; continue;
-        }
+        const fm = ctx.p.text.figureMark && ctx.p.text.figureMark(ctx, file, text);   // R260 item 7 (Word)
+        if (fm) { b.push(fm, attrs); i = k2; continue; }
         const bold = _ipCopyAttrs(attrs); bold.b = true;
         b.push(_ipImagePlaceholderText(file), bold);
         i = k2; continue;
@@ -8645,188 +7069,24 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         i = k; continue;
       }
       if (w === 'and') { b.push(', ', attrs); i = k; continue; }
-      if (w === 'tableofcontents' || _IP_PAGEBREAK_CMDS[w] || w === 'maketitle' || (w === 'hrule' && !ctx.docx)) { i = k; continue; }   // block commands met inline: nothing
+      if (w === 'tableofcontents' || _IP_PAGEBREAK_CMDS[w] || w === 'maketitle' || (w === 'hrule' && !ctx.p.flags.texGlue)) { i = k; continue; }   // block commands met inline: nothing
       if (w === 'par') { if (!inline) b.pushRun({ t: 'br' }); i = k; continue; }
       if (_IP_MACRO_CMDS[w] || w === 'usepackage' || w === 'documentclass' || w === 'title' || w === 'author' || w === 'date' || _IP_BIB_CMDS[w] !== undefined ||
-          (src === ctx.src && _ipDocxThesisMeta(ctx, w, k, end))) {   // R260l: \advisor{…} in a paragraph of title commands
+          (src === ctx.src && ctx.p.titleMeta && ctx.p.titleMeta(ctx, w, k, end))) {   // R260l: \advisor{…} in a paragraph of title commands (Word)
         if (src === ctx.src) { const next = _ipHandleSharedCommand(ctx, cw, i, end); i = next >= 0 ? next : k; } else i = _ipSkipArgs(src, k, end);
         continue;
       }
-      // R260l docx mode: `\setlength\epigraphwidth{0.42\textwidth}` (length without braces) is one assignment
-      if (ctx.docx) { const q = _ipDocxLengthCmd(ctx, w, src, k, end); if (q >= 0) { i = q; continue; } }
-      if (ctx.docx && w === 'epigraphsize') { i = k; continue; }   // R260l: epigraph.sty's font setting, no output
-      if (ctx.docx && _ipHas(_IP_DOCX_PATCH_CMDS, w)) { const pe = _ipDocxPatchEnd(ctx, w, src, k, end); if (pe >= 0) { i = pe; continue; } }   // R260l
-      // R237 docx mode: TeX assignments and glue print nothing, nor does their value (`\topsep=0pt`, `\parfillskip=0pt`,
-      // `\hskip \labelsep`, `\kern3pt`, `\hglue5mm`, `\rightskip = 3truepc`, `\vrule width.4pt height7pt`); a skip is a space
-      if (ctx.docx && (_ipHas(_IP_DOCX_REGISTERS, w) || /^(hskip|vskip|kern|hglue|vglue|hrule|vrule|moveleft|moveright|advance|multiply|divide|addtolength|setlength|settowidth|addvspace)$/.test(w))) {
-        let q = k;
-        if (/^(addtolength|setlength|settowidth|addvspace)$/.test(w)) q = _ipSkipArgs(src, q, end, w === 'addvspace' ? 1 : 2);
-        else if (w === 'hrule' || w === 'vrule') { for (let m2; (m2 = /^\s*(?:width|height|depth)\s*-?[\d.]*\s*(?:true)?(?:pt|pc|in|cm|mm|ex|em|bp|dd|sp)/.exec(src.slice(q, q + 40))); ) q += m2[0].length; }
-        else {
-          if (/^(advance|multiply|divide)$/.test(w)) { const r0 = /^\s*\\[A-Za-z@]+\s*(?:by)?/.exec(src.slice(q, q + 40)); if (r0) q += r0[0].length; }
-          q = _ipDocxSkipValue(src, q, end);
-        }
-        if (w === 'hskip' || w === 'hglue') b.space(attrs);
-        i = q; continue;
-      }
+      { const j = ctx.p.inline.lengths ? ctx.p.inline.lengths(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) : undefined; if (j !== undefined) { i = j; continue; } }   // R260l / R237 (Word)
       if (Object.prototype.hasOwnProperty.call(_IP_IGNORE_CMDS, w)) {
         i = _ipSkipArgs(src, k, end, _IP_IGNORE_CMDS[w]);
         if (w === 'hspace') b.space(attrs);
         continue;
       }
-      // R237 docx mode: `\ifmmode X\else Y\fi` in running text is Y (revtex .bbl names: \ifmmode \check{Z}\else \v{Z}\fi
-      // printed both branches, "\check{Z}Ž")
-      if (ctx.docx && w === 'ifmmode') {
-        const rest = src.slice(k, Math.min(end, k + 400));
-        const mm = /^((?:(?!\\if|\\else|\\fi(?![A-Za-z]))[\s\S])*)\\else(?![A-Za-z])((?:(?!\\if|\\fi(?![A-Za-z]))[\s\S])*)\\fi(?![A-Za-z])/.exec(rest);
-        if (mm) {
-          const sp = /^\s*/.exec(mm[2])[0].length;          // the space after \else is TeX's, not text
-          const s0 = k + mm[1].length + 5;
-          _ipInlineInto(ctx, b, src, s0 + sp, s0 + mm[2].length, o, attrs);
-          i = k + mm[0].length; continue;
-        }
-      }
-      // R237 docx mode: TikZ in running text — \tikz[opts]{…} / \tikz … ; is the "[TikZ picture]" marker; style definitions and
-      // \psfrag (relabels an EPS figure) print nothing; \scalebox{s}[v]{x} is x
-      // R260l docx mode: lettrine's drop capital \lettrine[opts]{W}{hat} = "What" (the big letter is a typesetting effect)
-      if (ctx.docx && w === 'lettrine') {
-        let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
-        const g1 = _ipReadGroup(src, q, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
-        if (g2) { _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs); _ipInlineInto(ctx, b, src, g2.bodyStart, g2.bodyEnd, o, attrs); i = g2.end; continue; }
-      }
-      if (ctx.docx && w === 'tikz') {
-        let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
-        const g = /^\s*\{/.test(src.slice(q, q + 8)) ? _ipReadGroup(src, q, end) : null;
-        const semi = g ? -1 : src.indexOf(';', q);
-        const it = _ipCopyAttrs(attrs); it.i = true;
-        ctx.warn('tikz_not_converted', {}, lineOf(i));
-        b.push('[TikZ picture]', it);
-        i = g ? g.end : (semi >= 0 && semi < end ? semi + 1 : q); continue;
-      }
-      if (ctx.docx && (w === 'tikzstyle' || w === 'tikzset' || w === 'pgfplotsset' || w === 'usetikzlibrary' || w === 'psfrag' || w === 'psfragscanon')) {
-        let q = _ipSkipArgs(src, k, end, w === 'psfrag' ? 2 : w === 'psfragscanon' ? 0 : 1);
-        if (w === 'tikzstyle') { const m2 = /^\s*=\s*/.exec(src.slice(q, q + 8)); if (m2) { q += m2[0].length; const op = _ipReadOptional(src, q, end); if (op) q = op.end; } }
-        i = q; continue;
-      }
-      // picture-mode \put(x,y){X} used as an overlay label (1201.2920, after \includegraphics): X; \scalerel*{X}{ref}: X
-      if (ctx.docx && (w === 'put' || w === 'multiput')) {
-        // \put(x,y){X}; \multiput(x,y)(dx,dy){n}{X} (X shown once)
-        const pm = (w === 'put' ? /^\s*\([^()]*\)/ : /^\s*\([^()]*\)\s*\([^()]*\)\s*\{[^{}]*\}/).exec(src.slice(k, k + 120));
-        if (pm) {
-          const g = _ipReadGroup(src, k + pm[0].length, end);
-          if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; continue; }
-          i = k + pm[0].length; continue;
-        }
-      }
-      if (ctx.docx && (w === 'scalerel' || w === 'stretchrel')) {
-        let q = k; if (src[q] === '*') q++;
-        const g1 = _ipReadGroup(src, q, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
-        if (g2) { _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs); i = g2.end; continue; }
-      }
-      // R237 docx mode: stacked cell text — \makecell[pos]{a \\ b}, \thead, \shortstack[pos]{…}, \parbox[pos][h][i]{w}{…}: the
-      // text with its line breaks; relsize \smaller[n] / \larger[n] are size switches, \textsmaller[n]{x} is x
-      if (ctx.docx && /^(makecell|thead|makehead|shortstack|Centerstack|Longstack|Shortstack|parbox)$/.test(w)) {
-        let q = k;
-        for (let n = 0; n < (w === 'parbox' ? 3 : 1); n++) { const oo = _ipReadOptional(src, q, end); if (!oo) break; q = oo.end; }
-        if (w === 'parbox') { const gw = _ipReadGroup(src, q, end); if (gw) q = gw.end; }
-        const g = _ipReadGroup(src, q, end);
-        if (g) {
-          let d = 0, last = g.bodyStart;
-          const piece = function (a, z) { _ipInlineInto(ctx, b, src, a, z, o, attrs); };
-          for (let j = g.bodyStart; j < g.bodyEnd; j++) {
-            const ch = src[j];
-            if (ch === '\\' && src[j + 1] === '\\' && d === 0) {
-              piece(last, j); b.pushRun({ t: 'br' });
-              j += 2; const oo = _ipReadOptional(src, j, g.bodyEnd); if (oo) j = oo.end; last = j; j--; continue;
-            }
-            if (ch === '\\') { j++; continue; }
-            if (ch === '{') d++; else if (ch === '}') d--;
-          }
-          piece(last, g.bodyEnd);
-          i = g.end; continue;
-        }
-      }
-      // R237 docx mode: elsarticle keyword separator \sep (= \unskip, ), \centerline{x} / \raisebox{l}[h][d]{x} = x,
-      // \romannumeral n (and \uppercase\expandafter{\romannumeral n}) = the numeral
-      if (ctx.docx && w === 'sep') {
-        const last = b.runs[b.runs.length - 1]; if (last && last.t === 'txt') last.s = last.s.replace(/\s+$/, '');
-        b.push(', ', attrs); i = k; while (i < end && /[ \t]/.test(src[i])) i++; continue;
-      }
-      if (ctx.docx && (w === 'centerline' || w === 'leftline' || w === 'rightline' || w === 'raisebox')) {
-        let q = k;
-        if (w === 'raisebox') { const g0 = _ipReadGroup(src, q, end); if (g0) q = g0.end; for (let n = 0; n < 2; n++) { const oo = _ipReadOptional(src, q, end); if (!oo) break; q = oo.end; } }
-        const g = _ipReadGroup(src, q, end);
-        if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; continue; }
-      }
-      if (ctx.docx && (w === 'romannumeral' || w === 'uppercase' || w === 'MakeUppercase')) {
-        const rm = (w === 'romannumeral' ? /^()\s*\{?\s*(\d+)\s*(?:\\relax)?\s*\}?/ : /^(\s*\\expandafter)?\s*\{\s*\\romannumeral\s*(\d+)\s*(?:\\relax)?\s*\}/).exec(src.slice(k, k + 40));
-        if (rm) {
-          let n = parseInt(rm[2], 10), r0 = '';
-          [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
-            .forEach(function (p) { while (n >= p[0]) { r0 += p[1]; n -= p[0]; } });
-          b.push(w === 'romannumeral' ? r0 : r0.toUpperCase(), attrs); i = k + rm[0].length; continue;
-        }
-      }
-      if (ctx.docx && (w === 'smaller' || w === 'larger' || w === 'relsize')) {
-        let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
-        if (w === 'relsize') { const g = _ipReadGroup(src, q, end); if (g) q = g.end; }
-        i = q; continue;
-      }
-      if (ctx.docx && (w === 'textsmaller' || w === 'textlarger')) {
-        let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
-        const g = _ipReadGroup(src, q, end); if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; continue; }
-      }
-      if (ctx.docx && w === 'scalebox') {
-        let q = k; const g1 = _ipReadGroup(src, q, end);
-        if (g1) { q = g1.end; const op = _ipReadOptional(src, q, end); if (op) q = op.end; const g2 = _ipReadGroup(src, q, end);
-          if (g2) { _ipInlineInto(ctx, b, src, g2.bodyStart, g2.bodyEnd, o, attrs); i = g2.end; continue; } }
-      }
-      // R232 docx mode: commands that print nothing in the PDF (index entries, penalties, grouping, TeX conditionals)
-      // must not print in the Word document either; a few TeX primitives keep what they draw
-      if (ctx.docx && Object.prototype.hasOwnProperty.call(_IP_DOCX_INVISIBLE_CMDS, w)) {
-        i = _ipSkipArgs(src, k, end, _IP_DOCX_INVISIBLE_CMDS[w]);
-        continue;
-      }
-      if (ctx.docx && (w === 'penalty' || w === 'hyphenchar' || w === 'tolerance' || w === 'emergencystretch' || w === 'looseness')) {
-        // \penalty-10000 Next: the number goes, the space after it stays
-        const nm = /^[ \t]*=?[ \t]*[+\-]?[ \t]*[0-9.]+(?:[ \t]*(?:pt|em|ex))?/.exec(src.slice(k, k + 32));
-        const q = k + (nm ? nm[0].length : 0);
-        i = q; continue;
-      }
-      if (ctx.docx && w === 'space') { b.space(attrs); i = k; continue; }
-      // R232 docx mode: \xymatrix@…{…} written in text (a figure body) → a display equation the OMML engine draws (option A)
-      if (ctx.docx && w === 'xymatrix') {
-        let q = k; while (q < end && src[q] !== '{' && src[q] !== '\n') q++;
-        const gx = src[q] === '{' ? _ipReadGroup(src, q, end) : null;
-        if (gx) { _ipPushMath(ctx, b, { latex: src.slice(i, gx.end), kind: 'bracket', display: true }, o, lineOf(i)); i = gx.end; continue; }
-      }
-      if (ctx.docx && w === 'thinspace') { b.push(' ', attrs); i = k; continue; }
-      if (ctx.docx && w === 'hrulefill') { b.push('———', attrs); i = k; continue; }
-      // R237 docx mode: siunitx in running text (\SI{1}{\milli\meter}) is the same quantity the equations show (R232 k3 units
-      // table in the OMML engine): an inline formula whose content is upright text; ranges read "a to b"
-      if (ctx.docx && /^(SI|si|num|qty|unit|SIrange|qtyrange|numrange)$/.test(w)) {
-        let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
-        const na = { SI: 2, qty: 2, si: 1, unit: 1, num: 1, SIrange: 3, qtyrange: 3, numrange: 2 }[w], gs = [];
-        for (let n = 0; n < na; n++) { const g = _ipReadGroup(src, q, end); if (!g) break; gs.push(g.body); q = g.end; }
-        if (gs.length === na) {
-          const latex = (w === 'SIrange' || w === 'qtyrange') ? '\\SI{' + gs[0] + '}{' + gs[2] + '}\\text{ to }\\SI{' + gs[1] + '}{' + gs[2] + '}'
-                      : w === 'numrange' ? '\\num{' + gs[0] + '}\\text{ to }\\num{' + gs[1] + '}'
-                      : '\\' + w + gs.map(function (x) { return '{' + x + '}'; }).join('');
-          _ipPushMath(ctx, b, { latex: latex, kind: '$', display: false }, o, lineOf(i));
-          i = q; continue;
-        }
-      }
-      if (ctx.docx && w === 'texorpdfstring') {
-        // \texorpdfstring{TeX}{PDF string}: the document shows the first, the bookmark the second
-        const g1 = _ipReadGroup(src, k, end); if (!g1) { i = k; continue; }
-        const g2 = _ipReadGroup(src, g1.end, end);
-        _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs);
-        i = g2 ? g2.end : g1.end; continue;
-      }
+      { const j = ctx.p.inline.layout ? ctx.p.inline.layout(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) : undefined; if (j !== undefined) { i = j; continue; } }   // R237 / R232 / R260l (Word)
       // accents written as control words (\u \v \H \c \k \r \d \b) followed by a group
       if (IMPORT_ACCENTS[w] && w.length === 1) {
         const acc = _ipReadAccent(src, cw.wordEnd, end);
-        if (acc && ctx.docx) acc.base = _ipDotless(acc.base);   // R237: \u{\i} = ĭ
+        if (acc && ctx.p.flags.dotlessI) acc.base = _ipDotless(acc.base);   // R237: \u{\i} = ĭ
         if (acc) { b.push(_ipCompose(acc.base, IMPORT_ACCENTS[w], w), attrs); i = acc.end; continue; }
       }
       // symbol commands from the inverse map (\ldots{} \textbullet{} \textdegree{} …) and escape words
@@ -8859,156 +7119,16 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
         }
         const k2 = _ipSkipArgs(src, k, end);
         const mono = _ipCopyAttrs(attrs); mono.mono = true;
-        b.push(_ipDocxKeptSource(ctx, src.slice(i, k2)).replace(/\s+/g, ' '), mono);
+        b.push(ctx.p.text.keptSource(ctx, src.slice(i, k2)).replace(/\s+/g, ' '), mono);
         i = k2; continue;
       }
-      // R237 docx mode: visible symbols the PDF prints (§ ✓ ° ‘ … pifont \ding, \symbol{n}, tipa, OT2 Cyrillic, \numprint)
-      if (ctx.docx) {
-        // R260g: \blfootnote{…} (ACL / COLING / EMNLP styles: \def\blfootnote{\xdef\@thefnmark{}\@footnotetext}) — a footnote
-        // with no mark that does not step the counter (the licence line). Here only when the .tex did not define it (user
-        // macros are expanded above); the .sty's own definition is not read, the built-in meaning stands for it.
-        if (w === 'blfootnote' && _ipGroupCloses(src, k, end)) {   // R260h: unclosed → kept as written (red) below, its text stays
-          const g = _ipReadGroup(src, k, end);
-          if (g) {
-            const n = ctx.footnotes.length + 1, fb = _ipNewBuilder();
-            _ipInlineInto(ctx, fb, src, g.bodyStart, g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
-            ctx.footnotes.push({ n: n, runs: _ipFinishRuns(fb.runs), blank: true });
-            ctx.blankNotes = (ctx.blankNotes || 0) + 1;
-            ctx.stats.footnotes++;
-            b.push('\uE010D' + n + 'b\uE011', attrs);
-            i = g.end; continue;
-          }
-        }
-        // R260g: footmisc \footref{label} — the number of the footnote that holds \label{label}, as a superscript
-        if (w === 'footref') {
-          const g = _ipReadGroup(src, k, end);
-          if (g) {
-            const key = _ipDocxKey(_ipDocxKeyMacro(ctx, g.body));
-            ctx.warn('ref_as_text', { key: key }, lineOf(i));
-            const sa = _ipCopyAttrs(attrs); sa.sup = true;
-            b.push('\uE010Rfootref\x1f' + key + '\x1f' + lineOf(i) + '\uE011', sa);
-            i = g.end; continue;
-          }
-        }
-        if (_ipHas(_IP_DOCX_TEXT_SYMBOLS, w)) { b.push(_IP_DOCX_TEXT_SYMBOLS[w], attrs); i = _ipSkipEmptyGroup(src, k, end); continue; }
-        // R237: class commands of author / keyword blocks (the PDF prints their text; a mark or a link label prints nothing)
-        // R260 D-2: in running text before the title (elsarticle's frontmatter paragraph): collected for the title block
-        if (o.mode !== 'heading' && ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, k, end); if (fc >= 0) { i = fc; continue; } }
-        // R260 D-2: elsarticle \corref{k} / \fnref{k,l} in an author: the \cortext / \fntext note, as a footnote at the name
-        if ((w === 'corref' || w === 'fnref') && ctx.front) {
-          const gk = _ipReadGroup(src, k, end);
-          if (gk) {
-            let any = false;
-            gk.body.split(',').forEach(function (key) {
-              const nt = ctx.front.notes[(w === 'corref' ? 'cortext:' : 'fntext:') + key.trim()];
-              if (!nt || nt.used) return;
-              nt.used = true; any = true;
-              const n = ctx.footnotes.length + 1, fb = _ipNewBuilder();
-              _ipInlineInto(ctx, fb, ctx.src, nt.g.bodyStart, nt.g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
-              ctx.footnotes.push({ n: n, runs: _ipFinishRuns(fb.runs) });
-              ctx.stats.footnotes++;
-              ctx.warn('footnote_inlined', { n: n }, lineOf(i));
-              b.push('D' + n + '', attrs);
-            });
-            if (any) { i = gk.end; continue; }
-          }
-        }
-        const ac = _IP_DOCX_AUTHOR_CMDS[w];
-        if (ac) {
-          let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
-          const gs = [];
-          for (let n = 0; n < ac.args; n++) { const g = _ipReadGroup(src, q, end); if (!g) break; gs.push(g); q = g.end; }
-          if (gs.length === ac.args) {
-            const trim = function () { const last = b.runs[b.runs.length - 1]; if (last && last.t === 'txt') last.s = last.s.replace(/[\s,]+$/, ''); };
-            if (ac.out !== undefined) { if (ac.out) { trim(); b.push(ac.out, attrs); } }
-            else if (!ac.drop && gs[0] && gs[0].body.trim()) {
-              if (ac.sup) { const sa = _ipCopyAttrs(attrs); sa.sup = true; _ipInlineInto(ctx, b, src, gs[0].bodyStart, gs[0].bodyEnd, o, sa); }
-              else {
-                if (ac.kwd) { if (b._kwd) { trim(); b.push(', ', attrs); } b._kwd = true; }
-                else if (ac.label) b.push(ac.label, attrs);
-                else if (ac.pre && b.runs.length) { trim(); b.push(ac.pre, attrs); }
-                if (ac.lines) {   // \IEEEauthorblockA{Dept\\ Univ\\ City}: lines joined by commas
-                  const parts = []; let d = 0, last = gs[0].bodyStart;
-                  for (let j = gs[0].bodyStart; j < gs[0].bodyEnd; j++) {
-                    if (src[j] === '\\' && src[j + 1] === '\\' && d === 0) { parts.push([last, j]); j++; last = j + 1; continue; }
-                    if (src[j] === '\\') { j++; continue; }
-                    if (src[j] === '{') d++; else if (src[j] === '}') d--;
-                  }
-                  parts.push([last, gs[0].bodyEnd]);
-                  parts.forEach(function (pp, n2) { if (n2) { trim(); b.push(', ', attrs); } _ipInlineInto(ctx, b, src, pp[0], pp[1], o, attrs); });
-                } else _ipInlineInto(ctx, b, src, gs[0].bodyStart, gs[0].bodyEnd, o, attrs);
-              }
-            }
-            i = q; continue;
-          }
-        }
-        // a file read with \input / \include that was not uploaded (its text is not here): a visible marker + report line
-        if (/^(input|include|subfile|subimport|import)$/.test(w)) {
-          let q = k; if (src[q] === '*') q++;
-          const g1 = _ipReadGroup(src, q, end), g2 = (w === 'subimport' || w === 'import') && g1 ? _ipReadGroup(src, g1.end, end) : null;
-          const g = g2 || g1;
-          if (g && /^[\w./\-]+$/.test(g.body.trim())) {
-            let fn = g.body.trim().replace(/^.*\//, ''); if (!/\.[A-Za-z]+$/.test(fn)) fn += '.tex';
-            ctx.warn('input_missing', { file: fn }, lineOf(i));
-            const it = _ipCopyAttrs(attrs); it.i = true;
-            b.push('[' + fn + ' — not uploaded]', it);
-            i = g.end; continue;
-          }
-        }
-        // \doi{10.1016/…} (bibliography styles that print the DOI)
-        if (w === 'doi') { const g = _ipReadGroup(src, k, end); if (g) { b.push('doi:' + _ipUnescapeUrl(g.body), attrs); i = g.end; continue; } }
-        // a TeX conditional in running text: spacing only (\ifdim\lastskip<\medskipamount \removelastskip\penalty55\medskip\fi)
-        // → nothing; one that defines (\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi) → only its test goes, the
-        // \def runs as before and \fi is invisible
-        if (/^(ifx|ifdim|ifnum|ifcsname|ifdefined|ifundefined)$/.test(w)) {
-          const fi = /\\fi(?![A-Za-z])/.exec(src.slice(k, Math.min(end, k + 300)));
-          const span = fi ? src.slice(k, k + fi.index) : '';
-          if (fi && !/\\if/.test(span) && !_IP_DOCX_DEF_RE.test(span) &&
-              /\\(?:removelastskip|penalty|vskip|medskip|smallskip|bigskip|relax|undefined|csname|unskip|par|hskip|kern)(?![A-Za-z])/.test(span)) { i = k + fi.index + 3; continue; }
-          const tok = '(?:\\\\csname[\\s\\S]*?\\\\endcsname|\\\\[A-Za-z@]+|-?[\\d.]+\\s*(?:pt|em|ex|mm|cm|in|bp)?|\\S)';
-          const tm = new RegExp('^\\s*' + (w === 'ifx' ? tok + '\\s*' + tok : w === 'ifcsname' ? '[\\s\\S]*?\\\\endcsname' : w === 'ifdefined' || w === 'ifundefined' ? tok : tok + '\\s*[<>=]\\s*' + tok)).exec(src.slice(k, Math.min(end, k + 200)));
-          if (tm) { i = k + tm[0].length; continue; }
-        }
-        // \footnotemark[n] (a footnote whose text is a later \footnotetext): the mark, as a superscript
-        if (w === 'footnotemark') {
-          const oo = _ipReadOptional(src, k, end);
-          const sa = _ipCopyAttrs(attrs); sa.sup = true;
-          // R260: \footnotemark[\value{footnote}] (authblk's \samethanks, 1501.00481) = the latest footnote's number
-          const fmk = oo ? (ctx.docx && /^\s*\\(?:value\s*\{\s*footnote\s*\}|thefootnote)\s*$/.test(oo.body) ? String(ctx.footnotes.length - (ctx.blankNotes || 0)) : oo.body.trim()) : String(ctx.footnotes.length - (ctx.blankNotes || 0) + 1);   // R260g: \blfootnote takes no number
-          b.push(fmk, sa); i = oo ? oo.end : _ipSkipEmptyGroup(src, k, end); continue;
-        }
-        const cyr = /^(cyr|CYR)([a-z]+)$/i.exec(w);
-        if (cyr && _IP_CYR[cyr[2].toLowerCase()]) { const ch = _IP_CYR[cyr[2].toLowerCase()]; b.push(cyr[1] === 'CYR' ? ch.toUpperCase() : ch, attrs); i = _ipSkipEmptyGroup(src, k, end); continue; }
-        if (w === 'ding' || w === 'symbol' || w === 'numprint' || w === 'textipa') {
-          const g = _ipReadGroup(src, k, end);
-          if (g) {
-            let s = null;
-            if (w === 'ding') { const n = parseInt(g.body, 10); s = /^\s*\d+\s*$/.test(g.body) ? _ipDingChar(n) : null; }
-            else if (w === 'symbol') { const t = g.body.trim(); const n = /^\d+$/.test(t) ? parseInt(t, 10) : /^"[0-9A-Fa-f]+$/.test(t) ? parseInt(t.slice(1), 16) : /^'[0-7]+$/.test(t) ? parseInt(t.slice(1), 8) : NaN; s = n >= 32 && n < 0x110000 ? String.fromCodePoint(n) : null; }
-            else if (w === 'numprint') s = g.body.trim();
-            else s = g.body.replace(/\\super\s*([A-Za-z])/g, function (m, c) { return { h: 'ʰ', j: 'ʲ', w: 'ʷ', n: 'ⁿ' }[c] || c; })
-                         .replace(/\\textctc\s*\{?\s*\}?/g, 'ɕ').replace(/[A-Z@0-9:;"]/g, function (c) { return _IP_TIPA[c] || c; });
-            if (s !== null && !/\\/.test(s)) { b.push(s, attrs); i = g.end; continue; }
-          }
-        }
-        // an accent on a dotless letter: \u\i, \'\i, \v\j (1201.0318 "Mogulski\u\i" printed "\uı")
-        if (IMPORT_ACCENTS[w] && w.length === 1) {
-          const dm = /^\s*\\([ij])(?![A-Za-z])/.exec(src.slice(cw.wordEnd, Math.min(end, cw.wordEnd + 8)));
-          if (dm) { b.push(_ipCompose(dm[1], IMPORT_ACCENTS[w], w), attrs); i = cw.wordEnd + dm[0].length; continue; }
-        }
-      }
-      // R260l docx mode: a command an uploaded .cls / .sty defines as a whole page (\makecopyright{2017}) — not invented,
-      // not red: dropped, and the report names the file that defines it
-      if (ctx.docx && ctx.docx.pageCmds && _ipHas(ctx.docx.pageCmds, w)) {
-        ctx.warn('class_page_dropped', { cmd: w, file: ctx.docx.pageCmds[w] }, lineOf(i));
-        i = _ipSkipArgs(src, k, end); continue;
-      }
+      { const j = ctx.p.inline.symbols ? ctx.p.inline.symbols(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) : undefined; if (j !== undefined) { i = j; continue; } }   // R237 / R260 / R260g / R260l (Word)
       // unknown command → the source (command + its arguments) kept as monospace text + warning
       const k2 = _ipSkipArgs(src, k, end);
       ctx.warn('unknown_command', { cmd: w }, lineOf(i));
       ctx.stats.unknownCommands++;
       const mono = _ipCopyAttrs(attrs); mono.mono = true;
-      b.push(_ipExpandMathInText(ctx, _ipDocxKeptSource(ctx, src.slice(i, k2)).replace(/\s+/g, ' '), lineOf(i)), mono);
+      b.push(_ipExpandMathInText(ctx, ctx.p.text.keptSource(ctx, src.slice(i, k2)).replace(/\s+/g, ' '), lineOf(i)), mono);
       i = k2; continue;
     }
 
@@ -9029,124 +7149,9 @@ function _ipInlineInto(ctx, b, src, start, end, o, attrs) {
 
 function _ipHas(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
 
-/** A citation note as plain text: `~` → no-break space, surrounding space trimmed. */
-function _ipNoteText(s) {
-  // `\ ` (control space after an abbreviation, `[Prop.\ 5.5]`) is a space (R71, 1901.00082)
-  return String(s || '').replace(/\\(?=\s)/g, '').replace(/\s+/g, ' ').trim().replace(/~/g, '\u00A0');
-}
-
-/**
- * R237 docx mode: a citation note read as text the way the PDF prints it (`[Vig80, Chapitre V,\S 3]` printed "\S 3";
- * `{\S}7`, `$\S$1.5`, `\S\,131`). A note holding a marker (a \ref) keeps the plain form.
- */
-function _ipDocxNoteText(ctx, s) {
-  const lb = _ipNewBuilder();
-  _ipParseInlineString(ctx, String(s || ''), { mode: 'heading', depth: 0 }, {}, lb);
-  let t = '';
-  for (let k = 0; k < lb.runs.length; k++) {
-    const r = lb.runs[k];
-    if (r.t === 'txt') t += r.s;
-    else if (r.t === 'eqimg') { const c = importEnsuremathChar(r.latex) || (_IP_DOCX_TEXT_SYMBOLS[String(r.latex).trim().replace(/^\\/, '')] || null); t += c !== null ? c : '$' + r.latex + '$'; }
-    else if (r.t === 'br') t += ' ';
-  }
-  if (/[-\x1f]/.test(t)) return _ipNoteText(s);
-  return t.replace(/\s+/g, ' ').trim();
-}
-
 function _ipIsMathEnvAt(src, i, end) {
   const en = _ipEnvName(src, i + 6, end);
   return !!(en && _IP_MATH_ENVS[en.name]);
-}
-
-/**
- * A math body's `%` comments out, as TeX reads them (R70 #1): an unescaped `%` drops the rest of
- * its line and the line break, so `c.% note⏎\label{x}` is `c.\label{x}`. Kept in the body they
- * hid what Export appends (`% whole-line comment \tag{2}` lost the number) — 1201.0318.
- */
-/**
- * R260g docx mode: source kept as written (an unknown command / environment, a macro that did not expand) is what TeX
- * read, so its `%` comments are not in it (coling2020 `\blfootnote{ %final paper: en-us version` printed the comment).
- * `\%` stays. lines: the line breaks are kept and a line that held only a comment goes (unknown environment lines).
- * R260h (review B1): text TeX reads verbatim keeps every `%` — a verbatim-like environment (`Verbatim`, `minted`,
- * `CCSXML`, `filecontents` …, also as the kept environment itself or nested in it), `\verb` / `\Verb` / `\lstinline` /
- * `\mintinline` (any delimiter) and the target of `\url` / `\path` / `\href` (`printf("%d")` printed "printf(").
- */
-const _IP_DOCX_VERB_ENVS = { verbatim: 1, 'verbatim*': 1, Verbatim: 1, 'Verbatim*': 1, BVerbatim: 1, 'BVerbatim*': 1, LVerbatim: 1, 'LVerbatim*': 1,
-  SaveVerbatim: 1, VerbatimOut: 1, verbatimtab: 1, listingcont: 1, verbatimwrite: 1, filecontents: 1, 'filecontents*': 1, lstlisting: 1, minted: 1,
-  comment: 1, CCSXML: 1, alltt: 1, lstinputlisting: 1, spverbatim: 1, boxedverbatim: 1, code: 1, Code: 1, pyglist: 1, pycode: 1, sageblock: 1,
-  sagesilent: 1, tcblisting: 1, tcbwritetemp: 1, mdverbatim: 1 };
-const _IP_DOCX_VERB_CMDS = { verb: 1, Verb: 1, lstinline: 1, mintinline: 1, spverb: 1 };
-const _IP_DOCX_URL_CMDS = { url: 1, path: 1, href: 1, nolinkurl: 1 };
-function _ipDocxKeptSource(ctx, s, lines) {
-  s = String(s);
-  // R269: a legacy figure call rewritten as \includegraphics shows as the author wrote it (1701.00390: \epsfig in a picture)
-  if (ctx.docx && _ipLegacyFig.length && s.indexOf('\\includegraphics[lfxlegacy=') >= 0) {
-    // R269b N5: by the index each rewrite carries — one pass, the right original even when two rewrites read the same
-    const re = /\\includegraphics\[lfxlegacy=(\d+)/g;
-    let out = '', pos = 0, mm;
-    while ((mm = re.exec(s))) {
-      const e = _ipLegacyFig[+mm[1]];
-      if (e && s.startsWith(e.rew, mm.index)) { out += s.slice(pos, mm.index) + e.orig; pos = mm.index + e.rew.length; re.lastIndex = pos; }
-    }
-    s = out + s.slice(pos);
-  }
-  if (!ctx.docx || s.indexOf('%') < 0) return s;
-  // R260i (re-review): linear — blanks wait in `ws` until something follows them (a comment drops them in line mode);
-  // trimming them off the whole output at each comment was quadratic (20,000-line tikz: 9.4 s)
-  const out = []; let ws = '', last = '', i = 0;
-  const n = s.length;
-  const put = function (x) { if (!x) return; out.push(ws, x); ws = ''; last = x[x.length - 1]; };
-  const groupEnd = function (k) {            // s[k] === '{' → index after its matching '}' (verbatim-style: no escapes)
-    let d = 0;
-    for (let q = k; q < n; q++) { if (s[q] === '{') d++; else if (s[q] === '}' && --d === 0) return q + 1; }
-    return n;
-  };
-  while (i < n) {
-    const c = s[i];
-    if (c === '\\') {
-      let j = i + 1;
-      while (j < n && /[A-Za-z]/.test(s[j])) j++;
-      if (j === i + 1) { put(s.slice(i, i + 2)); i += 2; continue; }      // \% \\ \{ …
-      const name = s.slice(i + 1, j);
-      let k = j;
-      if (name === 'begin') {
-        const m = /^\s*\{([A-Za-z@]+\*?)\}/.exec(s.slice(j, j + 60));
-        if (m && _ipHas(_IP_DOCX_VERB_ENVS, m[1])) {
-          const close = '\\end{' + m[1] + '}', e = s.indexOf(close, j + m[0].length);
-          k = e < 0 ? n : e + close.length;
-          put(s.slice(i, k)); i = k; continue;
-        }
-      } else if (_ipHas(_IP_DOCX_VERB_CMDS, name)) {
-        if (s[k] === '*') k++;
-        while (k < n && (s[k] === ' ' || s[k] === '\t')) k++;
-        if (s[k] === '[') { const e = s.indexOf(']', k); if (e > 0) k = e + 1; }
-        if (name === 'mintinline' && s[k] === '{') k = groupEnd(k);          // the language
-        if (s[k] === '{') k = groupEnd(k);
-        else if (k < n && !/[\sA-Za-z]/.test(s[k])) { const e = s.indexOf(s[k], k + 1); k = e < 0 ? n : e + 1; }
-        put(s.slice(i, k)); i = k; continue;
-      } else if (_ipHas(_IP_DOCX_URL_CMDS, name)) {
-        while (k < n && (s[k] === ' ' || s[k] === '\t')) k++;
-        if (s[k] === '{') { k = groupEnd(k); put(s.slice(i, k)); i = k; continue; }
-      }
-      put(s.slice(i, j)); i = j; continue;
-    }
-    if (c === '%') {
-      let e = s.indexOf('\n', i); if (e < 0) e = n;
-      if (lines) {
-        ws = '';                                                           // the blanks before the comment go
-        const lineStart = out.length === 0 || last === '\n';
-        i = lineStart && e < n ? e + 1 : e;                                  // a comment-only line goes with its break
-        continue;
-      }
-      i = e;
-      if (i < n) { i++; while (i < n && (s[i] === ' ' || s[i] === '\t')) i++; }  // … with the break and the next line's indent
-      continue;
-    }
-    if (c === ' ' || c === '\t') { ws += c; i++; continue; }
-    put(c); i++;
-  }
-  out.push(ws);
-  return out.join('');
 }
 
 function _ipStripMathComments(s) {
@@ -9195,14 +7200,14 @@ function _ipPushMath(ctx, b, m, o, line) {
   let display = !!m.display;
   // R231 docx mode: inline math that is only a reference ($\ref{x}$, $(\ref{x})$, $\eqref{x}$) is the reference as text,
   // so it stays a live field (a field inside an equation is blank in LibreOffice)
-  if (ctx.docx && !display && m.kind !== 'env' && /^\s*\(?\s*\\(?:ref|eqref|cref|Cref|autoref)\*?\s*\{[^{}]*\}\s*\)?\s*$/.test(m.latex)) {
+  if (ctx.p.flags.refMathAsText && !display && m.kind !== 'env' && /^\s*\(?\s*\\(?:ref|eqref|cref|Cref|autoref)\*?\s*\{[^{}]*\}\s*\)?\s*$/.test(m.latex)) {
     _ipInlineInto(ctx, b, m.latex, 0, m.latex.length, o, {});
     return;
   }
   // R231 docx mode: \intertext{…} (amsmath) is a text paragraph between the rows. The environment is split around
   // it: each part is its own display (the rows keep their numbers; a `\\` before \intertext ends no numbered row),
   // the text goes through the inline parser (its \ref is a field) instead of being set inside the equation.
-  if (ctx.docx && display && m.kind === 'env' && /\\(?:short)?intertext\s*\{/.test(m.latex)) {
+  if (ctx.p.flags.intertextSplit && display && m.kind === 'env' && /\\(?:short)?intertext\s*\{/.test(m.latex)) {
     const hm = /^\s*(\\begin\s*\{([A-Za-z]+\*?)\}(?:\s*\{[^{}]*\})?)([\s\S]*)\\end\s*\{\2\}\s*$/.exec(m.latex);
     if (hm) {
       const head = hm[1], envName = hm[2], body = hm[3];
@@ -9228,7 +7233,7 @@ function _ipPushMath(ctx, b, m, o, line) {
   ctx.stats.equations++;
   if (display) ctx.stats.displayEquations++;
   const run = { t: 'eqimg', latex: latex, display: display };
-  if (ctx.docx && display) run.src = { kind: m.kind, env: m.env || null, raw: m.latex, line: line || o.line || 0 };   // R209: rows, \label, \tag (R260d: + line)
+  if (ctx.p.flags.mathSource && display) run.src = { kind: m.kind, env: m.env || null, raw: m.latex, line: line || o.line || 0 };   // R209: rows, \label, \tag (R260d: + line)
   b.pushRun(run);
 }
 
@@ -9413,12 +7418,6 @@ function _ipReadAccent(src, k, end) {
   return null;
 }
 
-/** R237 docx mode: an accent base written \i / \j / {\i} is the dotless letter. */
-function _ipDotless(base) {
-  const m = /^\{?\s*\\([ij])(?![A-Za-z])\s*(?:\{\s*\})?\s*\}?$/.exec(String(base));
-  return m ? m[1] : base;   // i + combining accent = í ĭ ï (NFC; the accent replaces the dot)
-}
-
 function _ipCompose(base, mark, accentChar) {
   if (!base) return (accentChar === '^' || accentChar === '~' || accentChar === '"' || accentChar === "'" || accentChar === '`') ? accentChar : '';
   const ch = base.charAt(0);
@@ -9533,7 +7532,7 @@ function _ipFinish(ctx) {
     }
   })(blocks);
   // key order like the walk: t, i, … (cosmetic; deep-equal is order-insensitive)
-  const ordered = blocks.map(_ipOrderBlock);
+  const ordered = blocks.map(function (b) { return _ipOrderBlock(b, ctx.p.irKey); });   // irKey: the product's own block fields
   for (let k = 0; k < ctx.warnings.length; k++) ctx.warnings[k].message = importWarningMessage(ctx.warnings[k]);
   ctx.stats.blocks = at;                                     // the blocks and items of the tree
   const res = {
@@ -9544,96 +7543,15 @@ function _ipFinish(ctx) {
     macros: { zeroArg: Object.keys(ctx.macros.zero), withArgs: Object.keys(ctx.macros.args), notExpanded: Object.keys(ctx.seen.macroFail) },
     mode: ctx.mode,
   };
-  if (ctx.docx) res.docx = { thm: ctx.docx.thm, counters: Object.keys(ctx.docx.counters) };
+  if (ctx.p.result) ctx.p.result(ctx, res);   // R209 (Word)
   return res;
 }
 
-/**
- * R209 docx mode: \begin{thebibliography}{widest} → a "References" heading + one paragraph per \bibitem, each
- * starting with a U+E010 "B" key U+001F label U+E011 marker (label = the optional [label] as plain text, '' = numbered).
- * The .bbl helper commands (natbib / revtex) print their text argument or nothing, only inside the list.
- */
-function _ipDocxBibliography(ctx, bodyStart, bodyEnd, o, pushBlock, after) {
-  const src = ctx.src;
-  pushBlock({ t: 'heading', level: 1, runs: [{ t: 'txt', s: 'References' }], numbered: false, docx: { cmd: 'section', star: true, bib: true } });
-  const z = ctx.macros.zero, a = ctx.macros.args, saved = {};
-  const def0 = { newblock: ' ', BibitemOpen: '', bibitemStop: '', bibitemNoStop: '', EOS: '', urlprefix: '', doiprefix: 'doi: ' };
-  const def1 = { natexlab: '#1', BibitemShut: '', eprint: '#1', bibnamefont: '#1', bibfnamefont: '#1', citenamefont: '#1', citename: '#1' /* R232: ACL .bst */, enquote: '“#1”', urlstyle: '', doibase: '', selectlanguage: '', bibAnnoteFile: '', bibAnnote: '' };
-  const def2 = { bibinfo: '#2', bibfield: '#2', Eprint: '#2', href: '#2', citeauthoryear: '#1(#2)', Doi: '#2' /* R237: revtex \Doi{doi}{text} */ };
-  // R237: imsart (IMS / Bernoulli) structured .bbl, as imsart.sty prints it: given names (\bfnm) are dropped in author lists,
-  // the initials stay; journal and series in italics, volume in bold; \bdoi prints nothing (printbiddoi is off), \bmrnumber = MR n.
-  // ACM's .bbl helpers, as its own \ifx…\def lines define them (\showISBNx … print nothing, \showURL is \relax before {url}).
-  ['bauthor', 'beditor', 'bsnm', 'binits', 'bparticle', 'bsuffix', 'byear', 'btitle', 'bpages', 'bnote', 'bedition', 'bpublisher',
-   'bhowpublished', 'betal', 'binstitution', 'bnumber', 'baddress', 'bchapter', 'bschool', 'bissue', 'borganization', 'bconference',
-   'showarticletitle', 'showDOI', 'shownote'].forEach(function (n) { def1[n] = '#1'; });
-  def1.blocation = '#1';                                                             // R242 B10: imsart publisher place (1306.0076)
-  ['bfnm', 'bdoi', 'bid', 'showISBNx', 'showISBNxiii', 'showISSN', 'showCODEN', 'showLCCN'].forEach(function (n) { def1[n] = ''; });
-  def1.bjournal = '\\textit{#1}'; def1.bseries = '\\textit{#1}'; def1.bbooktitle = '\\textit{#1}'; def1.bvolume = '\\textbf{#1}'; def1.bmrnumber = 'MR#1';
-  def0.AND = 'and '; def0.endbibitem = ''; def0.showURL = '';
-  def0.BIBentryALTinterwordspacing = ''; def0.BIBentrySTDinterwordspacing = '';   // IEEEtran .bbl spacing switches
-  def1.etalchar = '#1';                                                             // amsalpha label "[dPRH+98]"
-  const put = function (tgt, tag, n, v) { if (!(tag + n in saved)) saved[tag + n] = tgt[n]; tgt[n] = v; };
-  Object.keys(def0).forEach(function (n) { put(z, 'z', n, def0[n]); });
-  Object.keys(def1).forEach(function (n) { put(a, 'a', n, { nArgs: 1, optDefault: null, body: def1[n], delimited: false }); });
-  Object.keys(def2).forEach(function (n) { put(a, 'a', n, { nArgs: 2, optDefault: null, body: def2[n], delimited: false }); });
-  // R242 B10: a .bst's own helpers at the top of the list — \providecommand{\DOIprefix}{doi:}, \providecommand{\URLprefix}{URL: }
-  // (1606.00495: 74 "\DOIprefix" as text). Zero- and one-argument forms, unless the document defines the name itself.
-  {
-    const first = src.slice(bodyStart, bodyEnd).search(/\\bibitem(?![A-Za-z])/);
-    const head = src.slice(bodyStart, first < 0 ? bodyEnd : bodyStart + first);
-    const reP = /\\(?:providecommand|newcommand|def)\*?\s*\{?\\([A-Za-z@]+)\}?\s*(?:\[([01])\])?\s*\{/g; let pm;
-    while ((pm = reP.exec(head))) {
-      const g = _ipReadGroup(head, pm.index + pm[0].length - 1, head.length); if (!g) continue;
-      reP.lastIndex = g.end;
-      const n = pm[1];
-      if (def0[n] !== undefined || def1[n] !== undefined || def2[n] !== undefined) continue;
-      if (/^(url|doi|path|href|hyperref|emph|textit|textbf|texttt|textsc|textrm|mbox|natexlab|bibinfo|bibfield|newblock)$/.test(n)) continue;   // read natively
-      if (z[n] !== undefined || a[n] !== undefined) continue;
-      if (pm[2] === '1') put(a, 'a', n, { nArgs: 1, optDefault: null, body: g.body, delimited: false });
-      else put(z, 'z', n, g.body);
-    }
-  }
-  try {
-    let s = bodyStart;
-    const g0 = _ipReadGroup(src, s, bodyEnd); if (g0) s = g0.end;
-    const re = /\\bibitem(?![A-Za-z])/g; re.lastIndex = s;
-    const starts = []; let m;
-    while ((m = re.exec(src)) && m.index < bodyEnd) starts.push(m.index);
-    for (let k = 0; k < starts.length; k++) {
-      let p = starts[k] + 8;
-      let label = '';
-      const opt = _ipReadOptional(src, p, bodyEnd);
-      if (opt) {
-        p = opt.end;
-        const lb = _ipNewBuilder();
-        _ipParseInlineString(ctx, opt.body, { mode: 'heading', depth: 0 }, {}, lb);
-        // (R222 review: the label's own markers — \ref, \cite, \the<c> inside \bibitem[…] — would break the B marker)
-        label = lb.runs.map(function (r) { return r.t === 'txt' ? r.s : (r.t === 'eqimg' ? r.latex : ''); }).join('').replace(/\uE010[^\uE011]*\uE011/g, '').replace(/[\uE010-\uE012\x1f]/g, '').replace(/\s+/g, ' ').trim();
-      }
-      // `\bibitem[label]%⏎ {key}` (ACM .bbl): a comment and line break between the label and the key
-      for (let q; (q = /^\s*%[^\n]*\n/.exec(src.slice(p, Math.min(bodyEnd, p + 400)))); ) p += q[0].length;
-      const g = _ipReadGroup(src, p, bodyEnd); if (!g) continue;
-      const key = g.body.trim();
-      const textEnd = k + 1 < starts.length ? starts[k + 1] : bodyEnd;
-      const tmp = [];
-      _ipParseBlocks(ctx, tmp, g.end, textEnd, { nesting: o.nesting, align: null });
-      const mark = { t: 'txt', s: '\uE010B' + key + '\x1f' + label + '\uE011' };
-      const para = tmp.find(function (x) { return x.t === 'para'; });
-      if (para) { para.runs = [mark].concat(para.runs); para.docx = { bibitem: key }; }
-      else tmp.unshift({ t: 'para', align: null, runs: [mark], docx: { bibitem: key } });
-      for (let j = 0; j < tmp.length; j++) pushBlock(tmp[j]);
-    }
-  } finally {
-    Object.keys(saved).forEach(function (k) { const tgt = k[0] === 'z' ? z : a, n = k.slice(1); if (saved[k] === undefined) delete tgt[n]; else tgt[n] = saved[k]; });
-  }
-  return after;
-}
-
-function _ipOrderBlock(b) {
+function _ipOrderBlock(b, key) {
   if (b.t === 'list') {
     const o = { t: 'list', env: b.env };
     if (b.glyph) o.glyph = b.glyph;
-    if (b.docx) o.docx = b.docx;                              // R210 docx mode only
+    if (key && b[key]) o[key] = b[key];                       // R210: the product's own fields (Word)
     if (b.start !== undefined) o.start = b.start;            // R68c: the environment's first number (start=N, \setcounter)
     if (b.startLine) o.startLine = b.startLine;
     if (b.resume) o.resume = true;
@@ -9642,17 +7560,17 @@ function _ipOrderBlock(b) {
       const x = { t: 'item', i: it.i, runs: it.runs };
       if (it.label !== undefined) x.label = it.label;         // R68k: `\item[a)]` (`\item[]`: [])
       if (it.align) x.align = it.align;                       // R68f #3: an item made from a centred env paragraph
-      x.body = it.body.map(_ipOrderBlock);
+      x.body = it.body.map(function (y) { return _ipOrderBlock(y, key); });
       return x;
     });
     return o;
   }
-  if (b.t === 'quote' || b.t === 'align') return { t: b.t, kind: b.kind, body: b.body.map(_ipOrderBlock) };
+  if (b.t === 'quote' || b.t === 'align') return { t: b.t, kind: b.kind, body: b.body.map(function (y) { return _ipOrderBlock(y, key); }) };
   const o = { t: b.t, i: b.i };
   if (b.t === 'para') { o.align = b.align === undefined ? null : b.align; o.runs = b.runs; }
   else if (b.t === 'heading') { o.level = b.level; o.runs = b.runs; if (b.numbered === false) o.numbered = false; }
   else if (b.t === 'table') { o.n = b.n; o.rows = b.rows; o.irregular = b.irregular; }
-  if (b.docx) o.docx = b.docx;                                 // R209 docx mode only
+  if (key && b[key]) o[key] = b[key];                          // R209: the product's own fields (Word)
   return o;
 }
 
@@ -9662,6 +7580,188 @@ function _ipPlainText(runs) {
   return s.trim();
 }
 
+
+/**
+ * R260h: the group at src[i] (after spaces) closes before `end` — an unclosed one runs to `end` in _ipGroupEnd.
+ * R260i (re-review): one brace-matching table per source (same tokens: `\x` skipped, `%` to the line end), so many unclosed
+ * `\blfootnote{` do not each rescan to the end of the document (280 KB: 5.6 s).
+ */
+let _ipBraceTable = { src: null, close: null };
+function _ipGroupCloses(src, i, end) {
+  let k = i;
+  while (k < end && (src[k] === ' ' || src[k] === '\t')) k++;
+  if (src[k] !== '{') return false;
+  if (_ipBraceTable.src !== src) {
+    const close = new Map(), stack = [];              // '{' offset → its '}' offset, or -1 when it never closes
+    for (let q = 0; q < src.length; q++) {
+      const ch = src[q];
+      if (ch === '\\') { q++; continue; }
+      if (ch === '%') { while (q < src.length && src[q] !== '\n') q++; continue; }
+      if (ch === '{') stack.push(q);
+      else if (ch === '}' && stack.length) close.set(stack.pop(), q);
+    }
+    for (let q = 0; q < stack.length; q++) close.set(stack[q], -1);
+    _ipBraceTable = { src: src, close: close };
+  }
+  const c = _ipBraceTable.close.get(k);
+  if (c !== undefined) return c >= 0 && c < end;
+  // a brace the table could not see (inside what reads as a comment from the start of the source): scan as before
+  let depth = 0;
+  for (; k < end; k++) {
+    const ch = src[k];
+    if (ch === '\\') { k++; continue; }
+    if (ch === '%') { while (k < end && src[k] !== '\n') k++; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return true;
+  }
+  return false;
+}
+
+/** `\begin{filecontents*}[overwrite]{refs.bib}` body → ctx.bib (the first .bib wins; the option is ignored). */
+function _ipHarvestBib(ctx, bodyStart, bodyEnd) {
+  const src = ctx.src;
+  let s = bodyStart;
+  const opt = _ipReadOptional(src, s, bodyEnd); if (opt) s = opt.end;
+  const g = _ipReadGroup(src, s, bodyEnd);
+  if (!g || !/\.bib\s*$/i.test(g.body)) { ctx.stats.preambleOther++; return; }
+  const body = src.slice(g.end, bodyEnd).replace(/^\n+/, '').replace(/\s+$/, '');
+  if (ctx.bib === null) ctx.bib = body;
+}
+
+/**
+ * R242 B2 (docx mode): arguments of a `\def` with delimited parameters, read as TeX does — `\def\be#1\ee{…}` takes
+ * everything up to the first `\ee` outside braces (2206.00495: 63 equations were printed as LaTeX text). The parameter
+ * text is literal tokens (a prefix that must follow the name) and `#n`, each followed by its delimiter; a `#n` with no
+ * delimiter is an ordinary argument. A delimited argument that is exactly one `{group}` loses its braces.
+ * @returns {{ args: string[], end: number } | null}  null = a prefix or delimiter is not there
+ */
+function _ipReadDelimitedArgs(s, p, end, paramText) {
+  const parts = paramText.split(/#[1-9]/);          // parts[0] = prefix, parts[n] = delimiter after #n
+  const tokRe = function (lit) {                     // literal tokens → sticky regex (blank runs = any blanks; a control word must end)
+    const t = lit.trim(); if (!t) return null;
+    let src = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*');
+    if (/\\[A-Za-z]+$/.test(t)) src += '(?![A-Za-z])';
+    return new RegExp(src, 'y');
+  };
+  const pre = tokRe(parts[0]);
+  if (pre) { while (p < end && /[ \t]/.test(s[p])) p++; pre.lastIndex = p; if (!pre.test(s)) return null; p = pre.lastIndex; }
+  const args = [];
+  for (let a = 1; a < parts.length; a++) {
+    const del = tokRe(parts[a]);
+    if (!del) {                                      // undelimited: a group or one token after blanks
+      const r = _ipReadMacroArgs(s, p, end, { nArgs: 1, optDefault: null });
+      if (!r) return null; args.push(r.args[0]); p = r.end; continue;
+    }
+    let d = 0, q = p, found = -1;
+    for (; q < end; q++) {
+      const c = s[q];
+      if (c === '\\') {
+        if (d === 0) { del.lastIndex = q; if (del.test(s)) { found = q; break; } }
+        q++; continue;
+      }
+      if (c === '{') d++;
+      else if (c === '}') { if (d === 0) return null; d--; }
+      else if (d === 0 && c !== '\\') { del.lastIndex = q; if (del.test(s)) { found = q; break; } }
+    }
+    if (found < 0) return null;
+    let arg = s.slice(p, found);
+    const g = /^\{/.test(arg) ? _ipReadGroup(arg, 0, arg.length) : null;
+    if (g && g.end === arg.length) arg = g.body;
+    args.push(arg); p = del.lastIndex;
+  }
+  return { args: args, end: p };
+}
+
+/** R237 docx mode: an accent base written \i / \j / {\i} is the dotless letter. */
+function _ipDotless(base) {
+  const m = /^\{?\s*\\([ij])(?![A-Za-z])\s*(?:\{\s*\})?\s*\}?$/.exec(String(base));
+  return m ? m[1] : base;   // i + combining accent = í ĭ ï (NFC; the accent replaces the dot)
+}
+
+// ==== src/ImportParse.gs ====
+/**
+ * ImportParse.gs — `.tex` source → IR (docs/technical_guide/export_ir_spec.md
+ * Doc / Block / Run shapes), the pure half of the .tex → Docs import
+ * (docs/latexflow-import-plan-v0.md §2, §3-2, §4-4).
+ *
+ * R299: the parser itself is ImportCore.gs (texParseCore), shared with the web converter; this file is the add-on's entry
+ * and profile (Docs). The converter's own part is engine/docx/src/tex-parse-word.js (never loaded by the add-on).
+ *
+ * PURE JS — no Apps Script service global is referenced (tests/export/run.js greps
+ * for them and runs this file in a Node `vm` sandbox with the Export pure layer).
+ *
+ * Entry point:
+ *   importParseTex(tex) → { ir: { title, blocks, bib, meta }, warnings, stats, macros, mode }
+ *
+ * Scope = everything ExportEmit.gs emits (plan §2-3) + the fixed policies for the
+ * constructs Export never emits (plan §2-3 second table). Math bodies are opaque
+ * strings: whatever sits between `$…$`, `\(…\)`, `\[…\]` or `$$…$$` is stored
+ * verbatim in `eqimg.latex` (user macros expanded). A top-level display environment
+ * is rewritten to the body of a `\[ … \]` (`\begin{align*}` → `\begin{aligned}`,
+ * _ipEnvAsBracket) because the writer puts equations into the document as delimited
+ * text that Scan must be able to find (decision 2026-10-02). Every rejected construct
+ * keeps its source text (a monospace run / paragraph) and its source line in the warning.
+ *
+ * Two paragraph modes (decided by the file, not by an option):
+ *   'lfx' — the file starts with our own header comment (`% LaTeXFlow Export …`):
+ *           one source line = one Docs paragraph, exactly the emitter's inverse. This
+ *           is what makes our own output round-trip structurally identical (plan §4-4 ③,
+ *           fixture v2 byte identity). Empty lines depend on the format in the header:
+ *             format 1 (v11/v12, no "(format N)"): every empty line = one `blank` block;
+ *             format 2 (v13+): the emitter puts one separator line between blocks
+ *               (exportLinesSeparated, ExportEmit.gs); an empty-line run where that rule
+ *               holds carries one separator, the remaining empty lines are `blank` blocks.
+ *   'tex' — any other file: TeX semantics. A blank line ends a paragraph, a single
+ *           newline is a space; a `blank` block is written only between two text
+ *           paragraphs (so the re-exported .tex keeps the paragraph break).
+ *
+ * Own-output recognition (plan §3-2 rule 6): the warning header comment, the
+ * `\LFXmissing` definition block (EXPORT_LFXMISSING_DEF) and the packages our own
+ * preamble writes are recognised and dropped with zero warnings.
+ */
+
+
+// ── Entry ────────────────────────────────────────────────────────────────────
+/**
+ * @param {string} tex  full .tex source (a fragment without \begin{document} is accepted as a body)
+ * @returns {{ ir: object, warnings: object[], stats: object, macros: object, mode: string }}
+ */
+function importParseTex(tex, opts) {
+  return texParseCore(tex, _ipProfileDocs(), opts);   // R299: the shared parse (ImportCore.gs) with the add-on's profile
+}
+
+/** R299: the add-on's profile (.tex → Docs): the shared parse as it is — no pass, no state of its own. */
+let _ipDocsProfile = null;
+function _ipProfileDocs() {
+  return _ipDocsProfile || (_ipDocsProfile = {
+    name: 'docs', irKey: null,
+    flags: { optWindow: Infinity, subcaption: false,
+      delimitedDefs: false, dropArgMacros: false, graphicsNextLine: false, itemLabel: false, commentEatsBreak: false, openGroups: false, dotlessI: false, texGlue: false, termAsText: false, tableSpecLines: false, refMathAsText: false, intertextSplit: false, mathSource: false }, prePasses: [],
+    text: {
+      key: function (ctx, raw) { return raw.trim(); },
+      refMark: function (w, key) { return '[ref:' + key + ']'; },
+      labelMark: null,
+      noteMark: function (n) { return '[' + n + ']'; },
+      noteText: function () { return _ipNoteText; },
+      argMacroText: function (text) { return text; },
+      keptSource: function (ctx, s) { return String(s); },
+      graphicsFile: function (ctx, file) { return file; },
+      mathRef: null, figureMark: null, placeholder: null,
+    },
+    inline: {}, inlineEnv: null, cite: null, citeAlias: null, noteCmds: null, titleMeta: null,
+    heading: null, blockCmd: null, caption: null, parEndCmds: null, parEndSkip: null, definerAlias: null, author: null, sharedCmd: null,
+    envTable: null, floatMark: null, envAlias: null, envSpacing: null, minipageWidth: null, minipageEnd: null, envBib: null,
+    theoremNumber: null, theoremLead: null, theoremMark: null, envContent: null, envDrawing: null,
+    theoremDefined: null, noteOnce: null, frontLines: null, titleLabels: {}, titleRole: null, listMarks: null, table: null, result: null,
+    init: function () {}, preamble: function () {}, beforeBody: function () {}, finish: function (res) { return res; },
+  });
+}
+
+/** A citation note as plain text: `~` → no-break space, surrounding space trimmed. */
+function _ipNoteText(s) {
+  // `\ ` (control space after an abbreviation, `[Prop.\ 5.5]`) is a space (R71, 1901.00082)
+  return String(s || '').replace(/\\(?=\s)/g, '').replace(/\s+/g, ' ').trim().replace(/~/g, '\u00A0');
+}
 // ==== src/ImportPlan.gs ====
 /**
  * ImportPlan.gs — pure helpers between the parser and the writer (Import stage A3).
@@ -11377,6 +9477,2235 @@ function _lfxCanonJoin(a, b) {
     return a.slice(0, -1).concat([{ t: x.t, kind: x.kind, body: _lfxCanonJoin(x.body, y.body) }]).concat(b.slice(1));
   }
   return a.concat(b);
+}
+
+// ==== engine/docx/src/tex-parse-word.js ====
+/**
+ * tex-parse-word.js — R299: the web converter's own part of the LaTeX parser (.tex → Word). The shared parse is
+ * src/ImportCore.gs (texParseCore); this file is the Word profile (_ipProfileWord) and everything only the Word document
+ * needs: markers for the docx writer (labels, references, citations, theorem / equation / float numbering), front matter,
+ * thesis title blocks, tables' rules and spans, algorithms, drawings' placeholders, colour, legacy figure commands, ….
+ *
+ * NOT an Apps Script file and NOT a UMD module: tools/build-web-bundle.js concatenates it at the bundle's IIFE level right
+ * after the add-on's .gs files (it calls their functions directly). The add-on never loads it.
+ *
+ * Entry point:
+ *   parseTexWord(tex, opts) → importParseTex's result + res.docx (opts.pageCmds: an uploaded class's page commands)
+ */
+/** R232 docx mode only: invisible-in-PDF commands → number of arguments to skip (the add-on's Import keeps its behaviour). */
+const _IP_DOCX_INVISIBLE_CMDS = { index: 1, glossary: 1, nomenclature: 1, printindex: 0, makeindex: 0, makeglossary: 0, printglossary: 0,
+  bgroup: 0, egroup: 0, begingroup: 0, endgroup: 0, leavevmode: 0, nobreak: 0, unskip: 0, ignorespaces: 0, fi: 0, else: 0,
+  ifhmode: 0, ifvmode: 0, ifmmode: 0, ifinner: 0, empty: 0, nointerlineskip: 0, hypersetup: 1, pdfbookmark: 2, bookmark: 1,
+  phantomsection: 0, hypertargetonly: 1, linebreak: 0, nolinebreak: 0, pagebreak: 0, enlargethispage: 1, FloatBarrier: 0, clearpage: 0,
+  bigstrut: 1 /* R237: multirow's strut (its [t]/[b] option goes with it) */,
+  // R237: layout / font switches and TeX internals that print nothing
+  pushQED: 1, trivlist: 0, endtrivlist: 0, hfil: 0, hfilneg: 0, vfil: 0, null: 0, endgraf: 0, goodbreak: 0, filbreak: 0, boldmath: 0, unboldmath: 0,
+  makeatletter: 0, makeatother: 0, sloppy: 0, fussy: 0, raggedbottom: 0, flushbottom: 0, eject: 0, singlespacing: 0, onehalfspacing: 0,
+  doublespacing: 0, selectfont: 0, expandafter: 0, vadjust: 1, break: 0, usefont: 4, fontfamily: 1, fontseries: 1, fontshape: 1, fontencoding: 1,
+  setstretch: 1, linespread: 1, normalcolor: 0, removelastskip: 0, nopagebreak: 0, allowbreak: 0, protect: 0 };
+/** R237 docx mode only: text symbol commands the shared table does not have (amssymb / pifont / wasysym / babel-french …). */
+const _IP_DOCX_TEXT_SYMBOLS = { S: '§', textsection: '§', P: '¶', textparagraph: '¶', checkmark: '✓', degree: '°', textdegree: '°',
+  lq: '‘', rq: '’', DJ: 'Đ', dj: 'đ', textcopyright: '©', copyright: '©', textregistered: '®', texttrademark: '™', dag: '†', ddag: '‡',
+  dagger: '†', ddagger: '‡', Circle: '○', CIRCLE: '●', LEFTcircle: '◐', RIGHTcircle: '◑', Square: '☐', XBox: '☒', CheckedBox: '☑',
+  diamondsuit: '♢', heartsuit: '♡', spadesuit: '♠', clubsuit: '♣', texttildelow: '~', og: '« ', fg: ' »', textctc: 'ɕ',
+  pounds: '£', textsterling: '£', euro: '€', texteuro: '€', textyen: '¥', textcent: '¢', textbullet: '•', textperiodcentered: '·',
+  textmu: 'μ', textpm: '±', texttimes: '×', textdiv: '÷', textonehalf: '½', textonequarter: '¼', textthreequarters: '¾',
+  guillemotleft: '«', guillemotright: '»', guilsinglleft: '‹', guilsinglright: '›', quotedblbase: '„', quotesinglbase: '‚',
+  textlangle: '⟨', textrangle: '⟩', textasteriskcentered: '∗', textdagger: '†', textdaggerdbl: '‡', textordfeminine: 'ª', textordmasculine: 'º',
+  textexclamdown: '¡', textquestiondown: '¿', textvisiblespace: '␣', textthreesuperior: '³', texttwosuperior: '²', textonesuperior: '¹',
+  textnumero: '№', textestimated: '℮', textohm: 'Ω', textcelsius: '℃', textmho: '℧', textleftarrow: '←', textrightarrow: '→',
+  textuparrow: '↑', textdownarrow: '↓',
+  Checkmark: '✓', CheckmarkBold: '✔', XSolid: '✖', XSolidBold: '✖', XSolidBrush: '✘',   // R242 B10: bbding (2106.00154)
+  qed: '□', qedhere: '□', qedsymbol: '□', popQED: '□', qquad: '  ' };
+/** R237 docx mode: TeX / LaTeX length, glue and integer registers — met in running text they are assignments (no output). */
+const _IP_DOCX_REGISTERS = {};
+('labelsep topsep itemsep parsep partopsep parskip parindent leftmargin rightmargin labelwidth itemindent listparindent rightskip leftskip ' +
+ 'parfillskip baselineskip lineskip lineskiplimit textwidth textheight linewidth columnwidth columnsep oddsidemargin evensidemargin topmargin ' +
+ 'headheight headsep footskip marginparwidth marginparsep tabcolsep arraycolsep arrayrulewidth doublerulesep fboxsep fboxrule abovedisplayskip ' +
+ 'belowdisplayskip abovedisplayshortskip belowdisplayshortskip abovecaptionskip belowcaptionskip medskipamount smallskipamount bigskipamount ' +
+ 'lastskip unitlength jot mathsurround emergencystretch hfuzz vfuzz hsize vsize hangindent hangafter ' +
+ 'finalhyphendemerits clubpenalty widowpenalty hyphenpenalty exhyphenpenalty interlinepenalty displaywidowpenalty brokenpenalty ' +
+ 'predisplaypenalty postdisplaypenalty interfootnotelinepenalty tolerance pretolerance hbadness vbadness doublehyphendemerits adjdemerits ' +
+ 'linepenalty floatsep textfloatsep intextsep dblfloatsep dbltextfloatsep footnotesep ' +
+ 'epigraphwidth epigraphrule epitextskip episourceskip beforeepigraphskip afterepigraphskip').split(' ').forEach(function (n) { _IP_DOCX_REGISTERS[n] = 1; });
+/**
+ * R237 docx mode: the value after a register / \hskip / \kern: `= 0pt`, `0.1em`, `3truepc`, `-10000`, `.5\textwidth`, `\labelsep`,
+ * `1em plus 2pt minus 1fil` → index after it (nothing read when no value follows; a command is a value only when it is a register).
+ */
+function _ipDocxSkipValue(src, k, end) {
+  let q = k;
+  const s = function () { return src.slice(q, Math.min(end, q + 60)); };
+  const one = function () {
+    const m = /^\s*[+-]?\s*(?:\d+\.?\d*|\.\d+)?\s*(?:(?:true)?(?:pt|pc|in|cm|mm|ex|em|bp|dd|cc|sp|mu)(?![A-Za-z])|fil{1,3}(?![A-Za-z])|\\([A-Za-z@]+))?/.exec(s());
+    if (!m || !/[\d\\]|fil/.test(m[0])) return false;
+    if (m[1] && !_IP_DOCX_REGISTERS[m[1]] && !/^(fill|stretch|z@|p@|dimen\d*|count\d*)$/.test(m[1])) {
+      const head = m[0].slice(0, m[0].indexOf('\\'));
+      if (!/\d/.test(head)) return false;
+      q += head.length; return true;                     // `\kern3pt\hfil`: the number only
+    }
+    q += m[0].length; return true;
+  };
+  const eq = /^\s*=/.exec(s()); if (eq) q += eq[0].length;
+  if (!one()) return k;
+  for (const w of ['plus', 'minus']) { const p = new RegExp('^\\s*' + w + '(?![A-Za-z])').exec(s()); if (p) { const save = q; q += p[0].length; if (!one()) q = save; } }
+  return q;
+}
+/** pifont \ding{n} (ITC Zapf Dingbats code) → Unicode: 33–126 are U+2700 + (n − 32) except these; 161–254 below. */
+const _IP_DING_LOW = { 37: '☎', 42: '☛', 43: '☞', 72: '★', 108: '●', 109: '❍', 110: '■', 115: '▲', 116: '▼', 117: '◆', 119: '◗' };
+function _ipDingChar(n) {
+  if (_IP_DING_LOW[n]) return _IP_DING_LOW[n];
+  if (n >= 33 && n <= 126) return String.fromCodePoint(0x2700 + n - 32);
+  if (n >= 161 && n <= 167) return String.fromCodePoint(0x2761 + n - 161);
+  const tail = { 168: '♣', 169: '♦', 170: '♥', 171: '♠', 212: '➔', 213: '→', 214: '↔', 215: '↕' };
+  if (tail[n]) return tail[n];
+  if (n >= 172 && n <= 181) return String.fromCodePoint(0x2460 + n - 172);
+  if (n >= 182 && n <= 211) return String.fromCodePoint(0x2776 + n - 182);
+  if (n >= 216 && n <= 254 && n !== 240) return String.fromCodePoint(0x2798 + n - 216);
+  return null;
+}
+/** R237 docx mode: xcolor base and common dvipsnames colours (hex). */
+const _IP_XCOLORS = { black: '000000', white: 'FFFFFF', red: 'FF0000', green: '00FF00', blue: '0000FF', cyan: '00FFFF', magenta: 'FF00FF',
+  yellow: 'FFFF00', gray: '808080', grey: '808080', darkgray: '404040', lightgray: 'BFBFBF', brown: 'BF8040', lime: 'BFFF00', olive: '808000',
+  orange: 'FF8000', pink: 'FFBFBF', purple: 'BF0040', teal: '008080', violet: '800080',
+  ForestGreen: '009B55', NavyBlue: '006EB8', RoyalBlue: '0071BC', BrickRed: 'B6321C', Maroon: 'AF3235', OliveGreen: '3C8031', Plum: '92268F',
+  RoyalPurple: '613F99', Orange: 'F58137', Red: 'ED1B23', Blue: '2D2F92', Green: '00A64F', Cyan: '00AEEF', Magenta: 'EC008C', Gray: '949698',
+  Black: '000000', Emerald: '00A99D', Mulberry: 'A93C93', Bittersweet: 'C04F17', Mahogany: 'A9341F', MidnightBlue: '006795', Periwinkle: '7977B8',
+  Cerulean: '00A2E3', ProcessBlue: '00B0F0', SkyBlue: '46C5DD', Turquoise: '00B4CE', TealBlue: '00AEB3', SeaGreen: '3FBC9D', JungleGreen: '00A99A',
+  Goldenrod: 'FFDF42', Dandelion: 'FDBC42', Apricot: 'FBB982', Peach: 'F7965A', Melon: 'F89E7B', YellowOrange: 'FAA21A', BurntOrange: 'F7921D',
+  RedOrange: 'F26035', RubineRed: 'ED017D', WildStrawberry: 'EE2967', Salmon: 'F69289', CarnationPink: 'F282B4', Lavender: 'F49EC4',
+  Thistle: 'D883B7', Orchid: 'AF72B0', DarkOrchid: 'A4538A', Purple: '99479B', Violet: '58429B', CornflowerBlue: '41B0E4', Aquamarine: '00B5BE',
+  PineGreen: '008B72', LimeGreen: '8DC73E', YellowGreen: '98CC70', SpringGreen: 'C6DC67', Sepia: '671800', Brown: '792500', Tan: 'DA9D76',
+  Fuchsia: '8C368C', Rhodamine: 'EF559F', VioletRed: 'EF58A0', Gold: 'FFD700', Silver: 'C0C0C0' };
+/** A colour expression (`red`, `red!50`, `white!80!red`, a \definecolor name) → hex, or null for black / unknown (= default colour). */
+function _ipDocxColor(ctx, model, spec) {
+  if (!ctx.docx.colors) {
+    ctx.docx.colors = {};
+    const re = /\\(definecolor|colorlet)\s*(?:\[[^\]]*\])?\s*\{([^{}]+)\}\s*(?:\{([^{}]+)\}\s*\{([^{}]+)\}|\{([^{}]+)\})/g; let m;
+    while ((m = re.exec(ctx.src))) {
+      const v = m[1] === 'colorlet' ? _ipDocxColorRaw(ctx, null, (m[5] || m[3] || '').trim()) : _ipDocxColorRaw(ctx, m[3], m[4]);
+      if (v) ctx.docx.colors[m[2].trim()] = v;
+    }
+  }
+  const v = _ipDocxColorRaw(ctx, model, spec);
+  return v && v !== '000000' ? v : null;
+}
+function _ipDocxColorRaw(ctx, model, spec) {
+  spec = String(spec || '').trim();
+  const hex = function (rgb) { return rgb.map(function (x) { return ('0' + Math.max(0, Math.min(255, Math.round(x))).toString(16)).slice(-2); }).join('').toUpperCase(); };
+  const num = spec.split(/\s*,\s*|\s+/).map(Number);
+  if (model) {
+    model = model.trim();
+    if (/^html$/i.test(model) && /^[0-9A-Fa-f]{6}$/.test(spec)) return spec.toUpperCase();
+    if (model === 'rgb' && num.length === 3 && num.every(isFinite)) return hex(num.map(function (x) { return x * 255; }));
+    if (model === 'RGB' && num.length === 3 && num.every(isFinite)) return hex(num);
+    if (model === 'gray' && num.length === 1 && isFinite(num[0])) return hex([num[0] * 255, num[0] * 255, num[0] * 255]);
+    if (model === 'cmyk' && num.length === 4 && num.every(isFinite)) return hex([0, 1, 2].map(function (j) { return 255 * (1 - num[j]) * (1 - num[3]); }));
+    if (model === 'named') return _ipDocxColorRaw(ctx, null, spec);
+    return null;
+  }
+  // xcolor mix expression: c1!p1!c2!p2… (a missing last colour is white)
+  const parts = spec.split('!');
+  const base = function (n) { n = n.trim(); return (ctx.docx.colors && ctx.docx.colors[n]) || _IP_XCOLORS[n] || null; };
+  const toRgb = function (h) { return [0, 2, 4].map(function (j) { return parseInt(h.slice(j, j + 2), 16); }); };
+  let cur = base(parts[0]); if (!cur) return null;
+  let rgb = toRgb(cur);
+  for (let j = 1; j < parts.length; j += 2) {
+    const p = parseFloat(parts[j]); if (!isFinite(p)) return null;
+    const other = parts[j + 1] !== undefined ? base(parts[j + 1]) : 'FFFFFF'; if (!other) return null;
+    const o2 = toRgb(other);
+    rgb = rgb.map(function (x, q) { return x * p / 100 + o2[q] * (1 - p / 100); });
+  }
+  return hex(rgb);
+}
+/** tipa's ASCII shorthand inside \textipa{…} → IPA letters (lower-case letters are themselves). */
+const _IP_TIPA = { A: 'ɑ', B: 'β', C: 'ç', D: 'ð', E: 'ɛ', F: 'ɸ', G: 'ɣ', H: 'ɦ', I: 'ɪ', J: 'ʝ', K: 'ʁ', L: 'ʎ', M: 'ɱ', N: 'ŋ', O: 'ɔ',
+  P: 'ʔ', Q: 'ʕ', R: 'ɾ', S: 'ʃ', T: 'θ', U: 'ʊ', V: 'ʋ', W: 'ɰ', X: 'χ', Y: 'ʏ', Z: 'ʒ', '@': 'ə', '0': 'ʉ', '1': 'ɨ', '2': 'ø', '3': 'ɜ',
+  '4': 'ɥ', '5': 'ɐ', '6': 'ɒ', '7': 'ɤ', '8': 'ɵ', '9': 'ɘ', ':': 'ː', ';': 'ˑ', '"': 'ˈ' };
+/** OT2 / T2 Cyrillic letter commands (\cyra … \cyrya, \CYRA …). */
+const _IP_CYR = { a: 'а', b: 'б', v: 'в', g: 'г', d: 'д', e: 'е', yo: 'ё', zh: 'ж', z: 'з', i: 'и', ishrt: 'й', k: 'к', l: 'л', m: 'м', n: 'н',
+  o: 'о', p: 'п', r: 'р', s: 'с', t: 'т', u: 'у', f: 'ф', h: 'х', c: 'ц', ch: 'ч', sh: 'ш', shch: 'щ', hrdsn: 'ъ', ery: 'ы', sftsn: 'ь',
+  erev: 'э', yu: 'ю', ya: 'я' };
+
+/**
+ * R299: the web converter's profile (.tex → Word, parseTexWord) — labels, theorem counters, ref / cite commands, bibliography
+ * items and captions are kept as markers for the docx writer (R209). Moves to engine/docx/src/tex-parse-word.js at S6.
+ */
+let _ipWordProfile = null;
+function _ipProfileWord() {
+  return _ipWordProfile || (_ipWordProfile = {
+    name: 'word', irKey: 'docx',
+    flags: { optWindow: 20000, subcaption: true,
+      delimitedDefs: true, dropArgMacros: true, graphicsNextLine: true, itemLabel: true, commentEatsBreak: true, openGroups: true, dotlessI: true, texGlue: true, termAsText: true, tableSpecLines: true, refMathAsText: true, intertextSplit: true, mathSource: true },
+    text: {
+      key: function (ctx, raw) { return _ipDocxKey(_ipDocxKeyMacro(ctx, raw)); },
+      refMark: function (w, key, line) { return '\uE010R' + w + '\x1f' + key + '\x1f' + line + '\uE011'; },
+      labelMark: function (key) { return '\uE010L' + key + '\uE011'; },
+      noteMark: function (n) { return '\uE010D' + n + '\uE011'; },
+      noteText: function (ctx) { return function (s) { return _ipDocxNoteText(ctx, s); }; },
+      argMacroText: _ipResolveIfthenelse,
+      keptSource: _ipDocxKeptSource,
+      graphicsFile: _ipDocxGraphicsFile,
+      mathRef: _ipDocxMathRef, figureMark: _ipDocxFigureMark, placeholder: _ipDocxPlaceholder,
+    },
+    inline: { text: _ipDocxInlineText, path: _ipDocxInlinePath, lengths: _ipDocxInlineLengths, layout: _ipDocxInlineLayout, symbols: _ipDocxInlineSymbols },
+    inlineEnv: _ipDocxInlineEnv, cite: _ipDocxCite, citeAlias: _IP_DOCX_CITE_ALIAS, noteCmds: /^(cortext|fntext|tnotetext|thankstext)$/,
+    titleMeta: _ipDocxThesisMeta,
+    heading: _ipDocxHeading, blockCmd: _ipDocxBlockCmd, caption: _ipDocxCaption,
+    parEndCmds: /^(subcaption|listoffigures|listoftables|epigraph|Tree)$/, parEndSkip: _ipDocxParEndSkip,
+    definerAlias: _ipDocxDefinerAlias, author: _ipDocxAuthor, sharedCmd: _ipDocxSharedCmd,
+    envTable: _ipDocxEnvTable, floatMark: _ipDocxFloatMark, envAlias: _ipDocxEnvAlias, envSpacing: _ipDocxEnvSpacing,
+    minipageWidth: _ipDocxMinipageWidth, minipageEnd: _ipDocxMinipageEnd, envBib: _ipDocxEnvBib,
+    theoremNumber: _ipDocxTheoremNumber, theoremLead: _ipDocxTheoremLead, theoremMark: _ipDocxTheoremMark, envContent: _ipDocxEnvContent, envDrawing: _ipDocxEnvDrawing,
+    theoremDefined: _ipDocxTheoremDefined, noteOnce: _ipDocxNoteOnce, frontLines: _ipDocxFrontLinesOf, titleLabels: _IP_DOCX_THESIS_META,
+    titleRole: _ipDocxTitleRole, listMarks: _ipDocxListMarks, table: _IP_DOCX_TABLE, result: _ipDocxResult,
+    prePasses: [
+      // R222 docx mode (review): the writer's private marker characters cannot come from the user's text
+      function (src) { return src.replace(/[\uE010-\uE014\x1f]/g, ''); },
+      // R260i docx mode: a `%` TeX reads literally (\url \path \nolinkurl \href's target, \verb \Verb \lstinline \mintinline)
+      // becomes U+E014 for the whole parse — every comment scanner passes it — and `%` again in the result
+      function (src) { return src.indexOf('%') >= 0 ? _ipDocxProtectPercent(src) : src; },
+      // R269 docx mode: the legacy figure commands of epsfig.sty / psfig.sty / epsf.tex are \includegraphics with their file
+      // as the argument — \epsfig{file=x.pdf,width=3cm}, \psfig{figure=x.eps,height=2cm}, \epsfbox{x.eps}, \epsffile{x.eps}
+      // (1209.0049: 16 PDF figures; they were printed as red commands). Same line breaks.
+      function (src) { _ipLegacyFig = []; return /\\(?:epsfig|psfig|epsfbox|epsffile)\b/.test(src) ? _ipDocxLegacyFigures(src) : src; },
+      _ipDocxNumcases,
+    ],
+    init: _ipDocxInit,
+    preamble: function (ctx, pre, bodyStart, bodyEnd) {
+      _ipDocxClassTheorems(ctx, pre);
+      _ipDocxBlankIffalse(ctx, bodyStart, bodyEnd);
+      // R210 docx mode: the cross-reference commands keep their meaning — a preamble \renewcommand{\label} (zref wrappers,
+      // 2501.01315) would hide every label from the writer
+      ['label', 'ref', 'eqref', 'pageref', 'cite', 'autoref', 'cref', 'Cref'].forEach(function (n) { delete ctx.macros.zero[n]; delete ctx.macros.args[n]; });
+    },
+    beforeBody: function (ctx, bodyStart, bodyEnd) { ctx.docxTopEnd = bodyEnd; },   // R260q: a spacing command counts at the document's own level only
+    finish: _ipDocxRestorePercent,
+  });
+}
+
+/**
+ * R232 docx mode: the cases package's numcases / subnumcases ({LHS} then rows `value & condition`) → an equation
+ * holding LHS and a cases block. Unnumbered when every row has \nonumber (2001.00134: 21 environments, 71 of 72
+ * rows); otherwise one number. Rewritten in place without adding or removing line breaks (source lines stay).
+ */
+function _ipDocxNumcases(src) {
+  if (!/\\begin\s*\{(?:sub)?numcases\}/.test(src)) return src;
+  src = src.replace(/\\begin\s*\{((?:sub)?numcases)\}(\s*)\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}([\s\S]*?)\\end\s*\{\1\}/g, function (m, env, sp, lhs, body) {
+    // rows split at top-level \\ only (a \\ inside a subarray / substack / braces is not a row; 2001.00134 line 609)
+    const rows = []; let cur = '', dep = 0;
+    for (let z = 0; z < body.length; z++) {
+      const ch = body[z];
+      if (ch === '\\' && body[z + 1] === '\\' && dep === 0) { rows.push(cur); cur = ''; z++; continue; }
+      if (ch === '\\' && /^\\begin\b/.test(body.slice(z, z + 6))) dep++;
+      else if (ch === '\\' && /^\\end\b/.test(body.slice(z, z + 4))) dep--;
+      else if (ch === '\\') { cur += ch + (body[z + 1] || ''); z++; continue; }
+      else if (ch === '{') dep++;
+      else if (ch === '}') dep--;
+      cur += ch;
+    }
+    rows.push(cur);
+    for (let z = rows.length - 1; z >= 0; z--) if (!rows[z].trim()) rows.splice(z, 1);
+    // R242 S1 (R243, 1309.0229 .aux): cases.sty numbers EVERY row (subnumcases: 1a, 1b …), \nonumber per row as in align.
+    // Written as align rows — the first carries LHS and the brace, values and conditions in their own columns — so each
+    // row keeps its number and its \label. The source's line breaks stay (rows are joined on their own \\).
+    // every row \nonumber: one unnumbered equation with a cases block, as before (R232, 2001.00134) — no numbers to keep
+    if (rows.length > 0 && rows.every(function (r) { return /\\(?:nonumber|notag)\b/.test(r); }))
+      return '\\begin{equation*}' + sp + lhs + '\\begin{cases}' + body.replace(/\\(?:nonumber|notag)\b/g, '') + '\\end{cases}\\end{equation*}';
+    const cell = function (r) { let d = 0; for (let z = 0; z < r.length; z++) { const ch = r[z]; if (ch === '\\') { z++; continue; } if (ch === '{') d++; else if (ch === '}') d--; else if (ch === '&' && d === 0) return [r.slice(0, z), r.slice(z + 1)]; } return [r, '']; };
+    const out = rows.map(function (r, k) {
+      const vc = cell(r), cond = vc[1].trim() ? '\\text{' + vc[1].trim() + '}' : '';   // cases.sty: the condition is text
+      return (k === 0 ? lhs + '\\lbrace\\; ' : '') + '&' + vc[0] + (vc[1] ? '&&\\quad ' + cond : '');
+    });
+    const inner = '\\begin{align}' + sp + out.join('\\\\') + '\\end{align}';
+    return env === 'subnumcases' ? '\\begin{subequations}' + inner + '\\end{subequations}' : inner;
+  });
+  return src;
+}
+
+/**
+ * R209 docx mode: the converter's state on the parse context — theorem counters, user counters, the front matter
+ * (R260 D-2), the \linewidth stack (R260 item 7), algorithm2e keywords (R222), page commands of an uploaded class (R260l).
+ */
+function _ipDocxInit(ctx, src, opts) {
+  ctx.docx = { thm: Object.create(null), counters: Object.create(null) };   // R260b: keyed by the user's names
+  ctx.docx.pageCmds = opts.pageCmds || null;     // R260l: commands an uploaded .cls / .sty defines as a page (→ file name)
+  // user counters: \the<name> of these becomes a number marker (R210, 2501.01315's \refstepcounter{propo} … \thepropo)
+  const nc = /\\newcounter\s*\{([^}]+)\}/g; let m;
+  while ((m = nc.exec(src))) ctx.docx.counters[m[1].trim()] = true;
+  // R260 D-2: the front matter is collected — every \author, \affil / \affiliation, \ead — and written at \maketitle
+  // (_ipDocxFrontLines). elsarticle's \cortext[k] / \fntext[k] are found here, so \corref{k} / \fnref{k} in an author
+  // places the note at the author's name.
+  const liveSrc = src.replace(/(^|[^\\])%[^\n]*/g, function (x, a) { return a + ' '.repeat(x.length - a.length); });
+  // \author adds an author only where the class or package says so (authblk, revtex, AMS, elsarticle, imsart, acmart,
+  // aastex, achemso, pnas, sn-jnl …); in article / report / book the last \author wins, as in LaTeX (1901.00491 has a
+  // stray \author{Authors} before the real one)
+  const dcls = (/\\documentclass\s*(?:\[[^\]]*\])?\s*\{\s*([^}\s]+)\s*\}/.exec(liveSrc) || [])[1] || '';
+  ctx.lwStack = [];                                   // R260 item 7: the \linewidth of the enclosing subfigure / minipage
+  ctx.front = { authors: [], affils: [], emails: [], notes: {}, at: -1,
+    els: /^(elsarticle|cas-sc|cas-dc)$/.test(dcls),    // older elsarticle: \address[a]{…} = affiliation
+    // (a paper that redefines \author itself — amsart internals copied into 2006.00657 — keeps the last-wins rule)
+    many: !/\\(?:(?:re|provide)?newcommand\*?\s*\{?\s*|[gex]?def\s*)\\author(?![A-Za-z@])/.test(liveSrc) && (/\\usepackage\s*(\[[^\]]*\])?\s*\{[^}]*\bauthblk\b/.test(liveSrc) ||
+      /^(revtex\d*(-\d)?|aps|aip|ams(art|proc|book)|proc-l|elsarticle|cas-sc|cas-dc|imsart|arximspdf|acmart|aastex\d*|achemso|pnas-new|pnas|sn-jnl|quantumarticle|iopart)$/i.test(dcls)) };
+  const nr = /\\(cortext|fntext)\s*\[([^\]]*)\]\s*(?=\{)/g;
+  while ((m = nr.exec(liveSrc))) { const g = _ipReadGroup(src, nr.lastIndex, src.length); if (g) ctx.front.notes[m[1] + ':' + m[2].trim()] = { g: g, used: false }; }
+  // R222: algorithm2e bodies (_ipDocxAlgo2e) — package options and the user's keywords (\SetKwFor{Name}{for}{do}{end} …)
+  const clean = src.replace(/(^|[^\\])%[^\n]*/g, '$1');
+  const a2 = /\\usepackage\s*(?:\[([^\]]*)\])?\s*\{[^}]*\balgorithm2e\b[^}]*\}/.exec(clean);
+  if (a2) {
+    const op = (a2[1] || '').split(',').map(function (x) { return x.trim(); });
+    const a = ctx.docx.a2e = { linesnumbered: op.indexOf('linesnumbered') >= 0, noend: op.indexOf('noend') >= 0, kw2: {}, kw1: {}, rep: {}, input: {}, fn: {}, kwd: {}, plain: {} };
+    const kw = /\\(SetKwFor|SetKwIF|SetKwSwitch|SetKwBlock|SetKwRepeat|SetKwInput|SetKwInOut|SetKwFunction|SetKwProg|SetKw|SetKwData|SetKwArray)\s*(?=\{)/g;
+    const txt = function (x) { return String(x || '').replace(/\\_/g, '_').replace(/\\[A-Za-z]+\s*/g, '').replace(/[{}]/g, '').trim(); };
+    while ((m = kw.exec(clean))) {
+      const g = []; let q = m.index + m[0].length;
+      for (let x = 0; x < 8; x++) { const r = _ipReadGroup(clean, q, clean.length); if (!r) break; g.push(r.body); q = r.end; }
+      const n = (g[0] || '').trim(); if (!/^[A-Za-z]+$/.test(n)) continue;
+      if (m[1] === 'SetKwFor') a.kw2[n] = txt(g[1]) + '|' + txt(g[2]);
+      else if (m[1] === 'SetKwIF') { a.kw2[n] = txt(g[3]) + '|' + txt(g[4]); if (/^[A-Za-z]+$/.test(g[1] || '')) a.kw2[g[1]] = txt(g[5]) + '|' + txt(g[4]); if (/^[A-Za-z]+$/.test(g[2] || '')) a.kw1[g[2]] = txt(g[6]); }
+      else if (m[1] === 'SetKwSwitch') a.kw2[n] = txt(g[4]) + '|' + txt(g[5]);
+      else if (m[1] === 'SetKwBlock') a.kw1[n] = txt(g[1]);
+      else if (m[1] === 'SetKwRepeat') a.rep[n] = txt(g[1]) + '|' + txt(g[2]);
+      else if (m[1] === 'SetKwInput' || m[1] === 'SetKwInOut') a.input[n] = txt(g[1]);
+      else if (m[1] === 'SetKwFunction' || m[1] === 'SetKwArray') a.fn[n] = txt(g[1]);
+      else if (m[1] === 'SetKw') a.kwd[n] = txt(g[1]);
+      else if (m[1] === 'SetKwData') a.plain[n] = txt(g[1]);
+    }
+  }
+}
+
+/** R231 docx mode: \ref inside an equation → a marker the converter turns into a REF field (R299: from _ipMathRefs). */
+function _ipDocxMathRef(ctx, cmd, keys) {
+  // R231 docx mode: a marker the converter turns into a REF field inside the equation. The key is hex-encoded so
+  // that \text{} reads it as plain letters (a key with _ or ~ would be read as math).
+  const k = _ipDocxKey(_ipDocxKeyMacro(ctx, keys.trim()));
+  const hex = function (s) { var o = ''; for (var i = 0; i < s.length; i++) o += ('0000' + s.charCodeAt(i).toString(16)).slice(-4); return o; };
+  return 'R' + cmd + '|' + hex(k) + '';   // bare: inside \text{…} a nested \text left "\text {" as literal text
+}
+
+/** R210 / R260 item 7: a figure placeholder carries the figure, its \includegraphics options and line width (R299: from _ipGraphicsPlaceholder). */
+function _ipDocxPlaceholder(ctx, ph, text, file) { const go = /^\\includegraphics\*?\s*\[([^\]]*)\]/.exec(text); ph.docx = { figure: file, gopt: go ? go[1] : '', lw: ctx.lwStack && ctx.lwStack.length ? ctx.lwStack[ctx.lwStack.length - 1] : '' }; }
+
+/** R260 item 7 docx mode: an inline figure as a marker (file, options, line width) — the core places the image or the same
+ * bold placeholder; null = no marker (R299: from _ipInlineInto). */
+function _ipDocxFigureMark(ctx, file, text) {
+  if (!ctx.lwStack || /[\x1f-]/.test(file)) return null;
+  const go = /^\\includegraphics\*?\s*\[([^\]]*)\]/.exec(text);
+  return 'G' + file + '\x1f' + (go ? go[1].replace(/[\x1f-]/g, '') : '') + '\x1f' + (ctx.lwStack.length ? ctx.lwStack[ctx.lwStack.length - 1] : '') + '';
+}
+
+/** R210 / R222 / R232 / R237 docx mode: \ifthenelse, front-matter commands, \subfloat, counters, \appendix, boxes, \rlap, colour, rule boxes — met in running text. R299: from _ipInlineInto (verbatim; `return i` = its `continue`). */
+function _ipDocxInlineText(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) {
+  if (w === 'ifthenelse') {
+    // R210 docx mode: \ifthenelse{\equal{a}{b}}{yes}{no} (inside user macros like \lem[key]{…}) — the branch TeX takes
+    const g1 = _ipReadGroup(src, k, end), g2 = g1 && _ipReadGroup(src, g1.end, end), g3 = g2 && _ipReadGroup(src, g2.end, end);
+    if (!g3) { i = k; return i; }
+    const eq = /^\s*\\equal\s*\{([^{}]*)\}\s*\{([^{}]*)\}\s*$/.exec(g1.body);
+    const pick = eq ? (eq[1].trim() === eq[2].trim() ? g2 : g3) : g3;
+    if (!eq) ctx.warn('ifthenelse_guess', {}, lineOf(i));
+    _ipInlineInto(ctx, b, src, pick.bodyStart, pick.bodyEnd, o, _ipCopyAttrs(attrs));
+    i = g3.end; return i;
+  }
+  if (w === 'address' && o.mode !== 'heading' && ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, k, end); if (fc >= 0) { i = fc; return i; } }   // R260 D-2 (elsarticle)
+  if (_IP_DOCX_FRONT_CMDS[w] === '') {
+    // R210 docx mode: \address{…} / \email{…} / \markboth{…}{…} inside a paragraph print nothing in the body
+    let k2 = k; const o0 = _ipReadOptional(src, k2, end); if (o0) k2 = o0.end;
+    const g = _ipReadGroup(src, k2, end); if (!g) { i = k2; return i; }
+    k2 = g.end;
+    if (w === 'markboth') { const g2 = _ipReadGroup(src, k2, end); if (g2) k2 = g2.end; }
+    i = k2; return i;
+  }
+  if ((w === 'subfloat' || w === 'subfigure')) {   // R222: + the subfigure package's \subfigure[…]{…} (1801.00382)
+    // subfig: \subfloat[caption]{body} — a subfigure number (a), its caption, then the body
+    let k2 = k; const oc = _ipReadOptional(src, k2, end); if (oc) k2 = oc.end;
+    const oc2 = _ipReadOptional(src, k2, end); if (oc2) k2 = oc2.end;
+    const g = _ipReadGroup(src, k2, end); if (!g) { i = k2; return i; }
+    b.push('\uE010Ksubfloat\x1f' + (o.float && /table/.test(o.float) ? 'subtable' : 'subfigure') + '\uE011', attrs);
+    if (oc && oc.body.trim()) { b.push(' ', attrs); _ipInlineInto(ctx, b, src, oc.start + 1, oc.end - 1, o, _ipCopyAttrs(attrs)); b.push(' ', attrs); }
+    _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, _ipCopyAttrs(attrs));
+    i = g.end; return i;
+  }
+  if ((w === 'setcounter' || w === 'addtocounter')) {
+    // R222 docx mode: a counter change inside a paragraph (2001.00134 "\addtocounter{equation}{-1}% …" before the
+    // next display) keeps its place in the text for the writer's counters
+    const g1 = _ipReadGroup(src, k, end); const g2 = g1 && _ipReadGroup(src, g1.end, end);
+    if (!g2) { i = k; return i; }
+    b.push('\uE010S' + w + '\x1f' + g1.body.trim() + '\x1f' + g2.body.trim() + '\uE011', attrs);
+    i = g2.end; return i;
+  }
+  if (w === 'appendix') {
+    // R222: \appendix inside a paragraph (2101.02546, after \fancyhead[…]{}); not as the argument of a hook or a
+    // definition (2601.05515 `\appto\appendix{…}`)
+    if (!/\\(appto|preto|gappto|gpreto|let|def|gdef|edef|xdef|(re|provide)?newcommand\*?|g@addto@macro|apptocmd|pretocmd|patchcmd)\s*\{?\s*$/.test(src.slice(Math.max(0, i - 40), i)))
+      b.push('\uE010A\uE011', attrs);
+    i = k; return i;
+  }
+  if ((w === 'refstepcounter' || w === 'stepcounter')) {
+    const g = _ipReadGroup(src, k, end); if (!g) { i = k; return i; }
+    b.push('\uE010K' + w + '\x1f' + g.body.trim() + '\uE011', attrs);
+    i = g.end; return i;
+  }
+  if (/^the[A-Za-z]+$/.test(w) && ctx.docx.counters[w.slice(3)]) {
+    b.push('\uE010N' + w.slice(3) + '\uE011', attrs);
+    i = k; return i;
+  }
+  // R232 docx mode: \hbox to3em{…} / \hbox spread 2pt{…} / \makebox[w][pos]{…}: the box spec is not text
+  if ((w === 'hbox' || w === 'makebox')) {
+    let q = k;
+    if (w === 'hbox') { const sp = /^\s*(to|spread)\s*-?[\d.]*\s*(pt|em|ex|mm|cm|in|bp|pc)?/.exec(src.slice(q, q + 24)); if (sp) q += sp[0].length; }
+    else { for (let n = 0; n < 2; n++) { const op = _ipReadOptional(src, q, end); if (!op) break; q = op.end; } }
+    const g = _ipReadGroup(src, q, end);
+    // \hbox{\rlap{$\sqcap$}$\sqcup$}: the plain-TeX QED square (\squareforqed) — one □, not two overlapped glyphs
+    if (g && /^\s*\\rlap\s*\{\s*\$\\sqcap\$\s*\}\s*\$\\sqcup\$\s*$/.test(g.body)) { b.push('□', attrs); i = g.end; return i; }
+    if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; return i; }
+  }
+  // R232 docx mode: \rlap{…} / \llap{…} in text: the content (the zero-width overlap is a layout detail)
+  if ((w === 'rlap' || w === 'llap' || w === 'clap')) {
+    const g = _ipReadGroup(src, k, end);
+    if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; return i; }
+  }
+  // R237 docx mode: colour — \textcolor[m]{c}{x} and \color[m]{c} (to the end of the group) give a coloured run;
+  // \colorbox / \fcolorbox keep their text; colour definitions and table shading print nothing
+  if (/^(textcolor|color|colorbox|fcolorbox|definecolor|colorlet|rowcolor|cellcolor|columncolor|pagecolor)$/.test(w)) {
+    let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
+    const gc = _ipReadGroup(src, q, end);
+    if (gc) {
+      q = gc.end;
+      if (w === 'definecolor' || w === 'colorlet') { i = _ipSkipArgs(src, q, end, w === 'definecolor' ? 2 : 1); return i; }
+      if (w === 'rowcolor' || w === 'cellcolor' || w === 'columncolor' || w === 'pagecolor') {
+        for (let n = 0; n < 2; n++) { const oo = _ipReadOptional(src, q, end); if (!oo) break; q = oo.end; }   // [left][right] overhangs
+        i = q; return i;
+      }
+      if (w === 'fcolorbox') { const g2 = _ipReadGroup(src, q, end); if (g2) q = g2.end; }
+      const hex = (w === 'textcolor' || w === 'color') ? _ipDocxColor(ctx, op ? op.body : null, gc.body) : null;
+      if (w === 'color') { attrs.color = hex; if (!hex) delete attrs.color; i = q; return i; }
+      const gx = _ipReadGroup(src, q, end);
+      if (gx) {
+        const inner = _ipCopyAttrs(attrs); if (hex) inner.color = hex; else if (w === 'textcolor') delete inner.color;
+        _ipInlineInto(ctx, b, src, gx.bodyStart, gx.bodyEnd, o, inner);
+        i = gx.end; return i;
+      }
+    }
+  }
+  // R237 docx mode: a box drawn from rules and kerns only (\vbox{\hrule\hbox{\vrule\kern3pt…}\hrule}: the hand-made QED
+  // square, 1301.0722 / 2201.00816) is □; any other \vbox / \vtop is its content
+  if ((w === 'vbox' || w === 'vtop' || w === 'hbox')) {
+    const g = _ipReadGroup(src, k, end);
+    if (g) {
+      const rest = g.body.replace(/\\(?:hrule|vrule|kern|hbox|vbox|hfil|hss|vss|vfil|hskip|vskip|null|relax)(?![A-Za-z])|(?:width|height|depth)|(?:true)?(?:pt|pc|em|ex|mm|cm|in|bp)\b|[-\d.{}\s=]/g, '');
+      if (!rest && /\\[hv]rule/.test(g.body)) { b.push('□', attrs); i = g.end; return i; }
+      if (w !== 'hbox') { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; return i; }
+    }
+  }
+  return undefined;
+}
+
+/** R237 docx mode: \path / \nolinkurl as written, in monospace — met in running text. R299: from _ipInlineInto (verbatim; `return i` = its `continue`). */
+function _ipDocxInlinePath(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) {
+  // R237 docx mode: \path{doi:…} (elsarticle .bbl) / \nolinkurl{…}: the string as written, in monospace
+  if ((w === 'path' || w === 'nolinkurl')) {
+    const g = _ipReadGroup(src, k, end); if (!g) { i = k; return i; }
+    const mono = _ipCopyAttrs(attrs); mono.mono = true;
+    b.push(_ipUnescapeUrl(g.body), mono);
+    i = g.end; return i;
+  }
+  return undefined;
+}
+
+/** R260l / R237 docx mode: length assignments, epigraph settings, patch commands, TeX glue and registers — met in running text. R299: from _ipInlineInto (verbatim; `return i` = its `continue`). */
+function _ipDocxInlineLengths(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) {
+  // R260l docx mode: `\setlength\epigraphwidth{0.42\textwidth}` (length without braces) is one assignment
+  { const q = _ipDocxLengthCmd(ctx, w, src, k, end); if (q >= 0) { i = q; return i; } }
+  if (w === 'epigraphsize') { i = k; return i; }   // R260l: epigraph.sty's font setting, no output
+  if (_ipHas(_IP_DOCX_PATCH_CMDS, w)) { const pe = _ipDocxPatchEnd(ctx, w, src, k, end); if (pe >= 0) { i = pe; return i; } }   // R260l
+  // R237 docx mode: TeX assignments and glue print nothing, nor does their value (`\topsep=0pt`, `\parfillskip=0pt`,
+  // `\hskip \labelsep`, `\kern3pt`, `\hglue5mm`, `\rightskip = 3truepc`, `\vrule width.4pt height7pt`); a skip is a space
+  if ((_ipHas(_IP_DOCX_REGISTERS, w) || /^(hskip|vskip|kern|hglue|vglue|hrule|vrule|moveleft|moveright|advance|multiply|divide|addtolength|setlength|settowidth|addvspace)$/.test(w))) {
+    let q = k;
+    if (/^(addtolength|setlength|settowidth|addvspace)$/.test(w)) q = _ipSkipArgs(src, q, end, w === 'addvspace' ? 1 : 2);
+    else if (w === 'hrule' || w === 'vrule') { for (let m2; (m2 = /^\s*(?:width|height|depth)\s*-?[\d.]*\s*(?:true)?(?:pt|pc|in|cm|mm|ex|em|bp|dd|sp)/.exec(src.slice(q, q + 40))); ) q += m2[0].length; }
+    else {
+      if (/^(advance|multiply|divide)$/.test(w)) { const r0 = /^\s*\\[A-Za-z@]+\s*(?:by)?/.exec(src.slice(q, q + 40)); if (r0) q += r0[0].length; }
+      q = _ipDocxSkipValue(src, q, end);
+    }
+    if (w === 'hskip' || w === 'hglue') b.space(attrs);
+    i = q; return i;
+  }
+  return undefined;
+}
+
+/** R237 / R232 / R260l docx mode: \ifmmode, \lettrine, TikZ in text, \put, stacked cells, \sep, boxes, numerals, relsize, invisible commands, siunitx, \texorpdfstring — met in running text. R299: from _ipInlineInto (verbatim; `return i` = its `continue`). */
+function _ipDocxInlineLayout(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) {
+  // R237 docx mode: `\ifmmode X\else Y\fi` in running text is Y (revtex .bbl names: \ifmmode \check{Z}\else \v{Z}\fi
+  // printed both branches, "\check{Z}Ž")
+  if (w === 'ifmmode') {
+    const rest = src.slice(k, Math.min(end, k + 400));
+    const mm = /^((?:(?!\\if|\\else|\\fi(?![A-Za-z]))[\s\S])*)\\else(?![A-Za-z])((?:(?!\\if|\\fi(?![A-Za-z]))[\s\S])*)\\fi(?![A-Za-z])/.exec(rest);
+    if (mm) {
+      const sp = /^\s*/.exec(mm[2])[0].length;          // the space after \else is TeX's, not text
+      const s0 = k + mm[1].length + 5;
+      _ipInlineInto(ctx, b, src, s0 + sp, s0 + mm[2].length, o, attrs);
+      i = k + mm[0].length; return i;
+    }
+  }
+  // R237 docx mode: TikZ in running text — \tikz[opts]{…} / \tikz … ; is the "[TikZ picture]" marker; style definitions and
+  // \psfrag (relabels an EPS figure) print nothing; \scalebox{s}[v]{x} is x
+  // R260l docx mode: lettrine's drop capital \lettrine[opts]{W}{hat} = "What" (the big letter is a typesetting effect)
+  if (w === 'lettrine') {
+    let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
+    const g1 = _ipReadGroup(src, q, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
+    if (g2) { _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs); _ipInlineInto(ctx, b, src, g2.bodyStart, g2.bodyEnd, o, attrs); i = g2.end; return i; }
+  }
+  if (w === 'tikz') {
+    let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
+    const g = /^\s*\{/.test(src.slice(q, q + 8)) ? _ipReadGroup(src, q, end) : null;
+    const semi = g ? -1 : src.indexOf(';', q);
+    const it = _ipCopyAttrs(attrs); it.i = true;
+    ctx.warn('tikz_not_converted', {}, lineOf(i));
+    b.push('[TikZ picture]', it);
+    i = g ? g.end : (semi >= 0 && semi < end ? semi + 1 : q); return i;
+  }
+  if ((w === 'tikzstyle' || w === 'tikzset' || w === 'pgfplotsset' || w === 'usetikzlibrary' || w === 'psfrag' || w === 'psfragscanon')) {
+    let q = _ipSkipArgs(src, k, end, w === 'psfrag' ? 2 : w === 'psfragscanon' ? 0 : 1);
+    if (w === 'tikzstyle') { const m2 = /^\s*=\s*/.exec(src.slice(q, q + 8)); if (m2) { q += m2[0].length; const op = _ipReadOptional(src, q, end); if (op) q = op.end; } }
+    i = q; return i;
+  }
+  // picture-mode \put(x,y){X} used as an overlay label (1201.2920, after \includegraphics): X; \scalerel*{X}{ref}: X
+  if ((w === 'put' || w === 'multiput')) {
+    // \put(x,y){X}; \multiput(x,y)(dx,dy){n}{X} (X shown once)
+    const pm = (w === 'put' ? /^\s*\([^()]*\)/ : /^\s*\([^()]*\)\s*\([^()]*\)\s*\{[^{}]*\}/).exec(src.slice(k, k + 120));
+    if (pm) {
+      const g = _ipReadGroup(src, k + pm[0].length, end);
+      if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; return i; }
+      i = k + pm[0].length; return i;
+    }
+  }
+  if ((w === 'scalerel' || w === 'stretchrel')) {
+    let q = k; if (src[q] === '*') q++;
+    const g1 = _ipReadGroup(src, q, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
+    if (g2) { _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs); i = g2.end; return i; }
+  }
+  // R237 docx mode: stacked cell text — \makecell[pos]{a \\ b}, \thead, \shortstack[pos]{…}, \parbox[pos][h][i]{w}{…}: the
+  // text with its line breaks; relsize \smaller[n] / \larger[n] are size switches, \textsmaller[n]{x} is x
+  if (/^(makecell|thead|makehead|shortstack|Centerstack|Longstack|Shortstack|parbox)$/.test(w)) {
+    let q = k;
+    for (let n = 0; n < (w === 'parbox' ? 3 : 1); n++) { const oo = _ipReadOptional(src, q, end); if (!oo) break; q = oo.end; }
+    if (w === 'parbox') { const gw = _ipReadGroup(src, q, end); if (gw) q = gw.end; }
+    const g = _ipReadGroup(src, q, end);
+    if (g) {
+      let d = 0, last = g.bodyStart;
+      const piece = function (a, z) { _ipInlineInto(ctx, b, src, a, z, o, attrs); };
+      for (let j = g.bodyStart; j < g.bodyEnd; j++) {
+        const ch = src[j];
+        if (ch === '\\' && src[j + 1] === '\\' && d === 0) {
+          piece(last, j); b.pushRun({ t: 'br' });
+          j += 2; const oo = _ipReadOptional(src, j, g.bodyEnd); if (oo) j = oo.end; last = j; j--; continue;
+        }
+        if (ch === '\\') { j++; continue; }
+        if (ch === '{') d++; else if (ch === '}') d--;
+      }
+      piece(last, g.bodyEnd);
+      i = g.end; return i;
+    }
+  }
+  // R237 docx mode: elsarticle keyword separator \sep (= \unskip, ), \centerline{x} / \raisebox{l}[h][d]{x} = x,
+  // \romannumeral n (and \uppercase\expandafter{\romannumeral n}) = the numeral
+  if (w === 'sep') {
+    const last = b.runs[b.runs.length - 1]; if (last && last.t === 'txt') last.s = last.s.replace(/\s+$/, '');
+    b.push(', ', attrs); i = k; while (i < end && /[ \t]/.test(src[i])) i++; return i;
+  }
+  if ((w === 'centerline' || w === 'leftline' || w === 'rightline' || w === 'raisebox')) {
+    let q = k;
+    if (w === 'raisebox') { const g0 = _ipReadGroup(src, q, end); if (g0) q = g0.end; for (let n = 0; n < 2; n++) { const oo = _ipReadOptional(src, q, end); if (!oo) break; q = oo.end; } }
+    const g = _ipReadGroup(src, q, end);
+    if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; return i; }
+  }
+  if ((w === 'romannumeral' || w === 'uppercase' || w === 'MakeUppercase')) {
+    const rm = (w === 'romannumeral' ? /^()\s*\{?\s*(\d+)\s*(?:\\relax)?\s*\}?/ : /^(\s*\\expandafter)?\s*\{\s*\\romannumeral\s*(\d+)\s*(?:\\relax)?\s*\}/).exec(src.slice(k, k + 40));
+    if (rm) {
+      let n = parseInt(rm[2], 10), r0 = '';
+      [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
+        .forEach(function (p) { while (n >= p[0]) { r0 += p[1]; n -= p[0]; } });
+      b.push(w === 'romannumeral' ? r0 : r0.toUpperCase(), attrs); i = k + rm[0].length; return i;
+    }
+  }
+  if ((w === 'smaller' || w === 'larger' || w === 'relsize')) {
+    let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
+    if (w === 'relsize') { const g = _ipReadGroup(src, q, end); if (g) q = g.end; }
+    i = q; return i;
+  }
+  if ((w === 'textsmaller' || w === 'textlarger')) {
+    let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
+    const g = _ipReadGroup(src, q, end); if (g) { _ipInlineInto(ctx, b, src, g.bodyStart, g.bodyEnd, o, attrs); i = g.end; return i; }
+  }
+  if (w === 'scalebox') {
+    let q = k; const g1 = _ipReadGroup(src, q, end);
+    if (g1) { q = g1.end; const op = _ipReadOptional(src, q, end); if (op) q = op.end; const g2 = _ipReadGroup(src, q, end);
+      if (g2) { _ipInlineInto(ctx, b, src, g2.bodyStart, g2.bodyEnd, o, attrs); i = g2.end; return i; } }
+  }
+  // R232 docx mode: commands that print nothing in the PDF (index entries, penalties, grouping, TeX conditionals)
+  // must not print in the Word document either; a few TeX primitives keep what they draw
+  if (Object.prototype.hasOwnProperty.call(_IP_DOCX_INVISIBLE_CMDS, w)) {
+    i = _ipSkipArgs(src, k, end, _IP_DOCX_INVISIBLE_CMDS[w]);
+    return i;
+  }
+  if ((w === 'penalty' || w === 'hyphenchar' || w === 'tolerance' || w === 'emergencystretch' || w === 'looseness')) {
+    // \penalty-10000 Next: the number goes, the space after it stays
+    const nm = /^[ \t]*=?[ \t]*[+\-]?[ \t]*[0-9.]+(?:[ \t]*(?:pt|em|ex))?/.exec(src.slice(k, k + 32));
+    const q = k + (nm ? nm[0].length : 0);
+    i = q; return i;
+  }
+  if (w === 'space') { b.space(attrs); i = k; return i; }
+  // R232 docx mode: \xymatrix@…{…} written in text (a figure body) → a display equation the OMML engine draws (option A)
+  if (w === 'xymatrix') {
+    let q = k; while (q < end && src[q] !== '{' && src[q] !== '\n') q++;
+    const gx = src[q] === '{' ? _ipReadGroup(src, q, end) : null;
+    if (gx) { _ipPushMath(ctx, b, { latex: src.slice(i, gx.end), kind: 'bracket', display: true }, o, lineOf(i)); i = gx.end; return i; }
+  }
+  if (w === 'thinspace') { b.push(' ', attrs); i = k; return i; }
+  if (w === 'hrulefill') { b.push('———', attrs); i = k; return i; }
+  // R237 docx mode: siunitx in running text (\SI{1}{\milli\meter}) is the same quantity the equations show (R232 k3 units
+  // table in the OMML engine): an inline formula whose content is upright text; ranges read "a to b"
+  if (/^(SI|si|num|qty|unit|SIrange|qtyrange|numrange)$/.test(w)) {
+    let q = k; const op = _ipReadOptional(src, q, end); if (op) q = op.end;
+    const na = { SI: 2, qty: 2, si: 1, unit: 1, num: 1, SIrange: 3, qtyrange: 3, numrange: 2 }[w], gs = [];
+    for (let n = 0; n < na; n++) { const g = _ipReadGroup(src, q, end); if (!g) break; gs.push(g.body); q = g.end; }
+    if (gs.length === na) {
+      const latex = (w === 'SIrange' || w === 'qtyrange') ? '\\SI{' + gs[0] + '}{' + gs[2] + '}\\text{ to }\\SI{' + gs[1] + '}{' + gs[2] + '}'
+                  : w === 'numrange' ? '\\num{' + gs[0] + '}\\text{ to }\\num{' + gs[1] + '}'
+                  : '\\' + w + gs.map(function (x) { return '{' + x + '}'; }).join('');
+      _ipPushMath(ctx, b, { latex: latex, kind: '$', display: false }, o, lineOf(i));
+      i = q; return i;
+    }
+  }
+  if (w === 'texorpdfstring') {
+    // \texorpdfstring{TeX}{PDF string}: the document shows the first, the bookmark the second
+    const g1 = _ipReadGroup(src, k, end); if (!g1) { i = k; return i; }
+    const g2 = _ipReadGroup(src, g1.end, end);
+    _ipInlineInto(ctx, b, src, g1.bodyStart, g1.bodyEnd, o, attrs);
+    i = g2 ? g2.end : g1.end; return i;
+  }
+  return undefined;
+}
+
+/** R237 / R260 / R260g / R260l docx mode: visible symbols, \blfootnote, \footref, author blocks, \input markers, \doi, conditionals, \footnotemark, Cyrillic, \ding, dotless accents, class page commands — met in running text. R299: from _ipInlineInto (verbatim; `return i` = its `continue`). */
+function _ipDocxInlineSymbols(ctx, b, src, i, k, w, cw, end, o, attrs, lineOf) {
+  // R237 docx mode: visible symbols the PDF prints (§ ✓ ° ‘ … pifont \ding, \symbol{n}, tipa, OT2 Cyrillic, \numprint)
+  {
+    // R260g: \blfootnote{…} (ACL / COLING / EMNLP styles: \def\blfootnote{\xdef\@thefnmark{}\@footnotetext}) — a footnote
+    // with no mark that does not step the counter (the licence line). Here only when the .tex did not define it (user
+    // macros are expanded above); the .sty's own definition is not read, the built-in meaning stands for it.
+    if (w === 'blfootnote' && _ipGroupCloses(src, k, end)) {   // R260h: unclosed → kept as written (red) below, its text stays
+      const g = _ipReadGroup(src, k, end);
+      if (g) {
+        const n = ctx.footnotes.length + 1, fb = _ipNewBuilder();
+        _ipInlineInto(ctx, fb, src, g.bodyStart, g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
+        ctx.footnotes.push({ n: n, runs: _ipFinishRuns(fb.runs), blank: true });
+        ctx.blankNotes = (ctx.blankNotes || 0) + 1;
+        ctx.stats.footnotes++;
+        b.push('\uE010D' + n + 'b\uE011', attrs);
+        i = g.end; return i;
+      }
+    }
+    // R260g: footmisc \footref{label} — the number of the footnote that holds \label{label}, as a superscript
+    if (w === 'footref') {
+      const g = _ipReadGroup(src, k, end);
+      if (g) {
+        const key = _ipDocxKey(_ipDocxKeyMacro(ctx, g.body));
+        ctx.warn('ref_as_text', { key: key }, lineOf(i));
+        const sa = _ipCopyAttrs(attrs); sa.sup = true;
+        b.push('\uE010Rfootref\x1f' + key + '\x1f' + lineOf(i) + '\uE011', sa);
+        i = g.end; return i;
+      }
+    }
+    if (_ipHas(_IP_DOCX_TEXT_SYMBOLS, w)) { b.push(_IP_DOCX_TEXT_SYMBOLS[w], attrs); i = _ipSkipEmptyGroup(src, k, end); return i; }
+    // R237: class commands of author / keyword blocks (the PDF prints their text; a mark or a link label prints nothing)
+    // R260 D-2: in running text before the title (elsarticle's frontmatter paragraph): collected for the title block
+    if (o.mode !== 'heading' && ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, k, end); if (fc >= 0) { i = fc; return i; } }
+    // R260 D-2: elsarticle \corref{k} / \fnref{k,l} in an author: the \cortext / \fntext note, as a footnote at the name
+    if ((w === 'corref' || w === 'fnref') && ctx.front) {
+      const gk = _ipReadGroup(src, k, end);
+      if (gk) {
+        let any = false;
+        gk.body.split(',').forEach(function (key) {
+          const nt = ctx.front.notes[(w === 'corref' ? 'cortext:' : 'fntext:') + key.trim()];
+          if (!nt || nt.used) return;
+          nt.used = true; any = true;
+          const n = ctx.footnotes.length + 1, fb = _ipNewBuilder();
+          _ipInlineInto(ctx, fb, ctx.src, nt.g.bodyStart, nt.g.bodyEnd, { mode: 'footnote', depth: o.depth, line: o.line }, {});
+          ctx.footnotes.push({ n: n, runs: _ipFinishRuns(fb.runs) });
+          ctx.stats.footnotes++;
+          ctx.warn('footnote_inlined', { n: n }, lineOf(i));
+          b.push('D' + n + '', attrs);
+        });
+        if (any) { i = gk.end; return i; }
+      }
+    }
+    const ac = _IP_DOCX_AUTHOR_CMDS[w];
+    if (ac) {
+      let q = k; const oo = _ipReadOptional(src, q, end); if (oo) q = oo.end;
+      const gs = [];
+      for (let n = 0; n < ac.args; n++) { const g = _ipReadGroup(src, q, end); if (!g) break; gs.push(g); q = g.end; }
+      if (gs.length === ac.args) {
+        const trim = function () { const last = b.runs[b.runs.length - 1]; if (last && last.t === 'txt') last.s = last.s.replace(/[\s,]+$/, ''); };
+        if (ac.out !== undefined) { if (ac.out) { trim(); b.push(ac.out, attrs); } }
+        else if (!ac.drop && gs[0] && gs[0].body.trim()) {
+          if (ac.sup) { const sa = _ipCopyAttrs(attrs); sa.sup = true; _ipInlineInto(ctx, b, src, gs[0].bodyStart, gs[0].bodyEnd, o, sa); }
+          else {
+            if (ac.kwd) { if (b._kwd) { trim(); b.push(', ', attrs); } b._kwd = true; }
+            else if (ac.label) b.push(ac.label, attrs);
+            else if (ac.pre && b.runs.length) { trim(); b.push(ac.pre, attrs); }
+            if (ac.lines) {   // \IEEEauthorblockA{Dept\\ Univ\\ City}: lines joined by commas
+              const parts = []; let d = 0, last = gs[0].bodyStart;
+              for (let j = gs[0].bodyStart; j < gs[0].bodyEnd; j++) {
+                if (src[j] === '\\' && src[j + 1] === '\\' && d === 0) { parts.push([last, j]); j++; last = j + 1; continue; }
+                if (src[j] === '\\') { j++; continue; }
+                if (src[j] === '{') d++; else if (src[j] === '}') d--;
+              }
+              parts.push([last, gs[0].bodyEnd]);
+              parts.forEach(function (pp, n2) { if (n2) { trim(); b.push(', ', attrs); } _ipInlineInto(ctx, b, src, pp[0], pp[1], o, attrs); });
+            } else _ipInlineInto(ctx, b, src, gs[0].bodyStart, gs[0].bodyEnd, o, attrs);
+          }
+        }
+        i = q; return i;
+      }
+    }
+    // a file read with \input / \include that was not uploaded (its text is not here): a visible marker + report line
+    if (/^(input|include|subfile|subimport|import)$/.test(w)) {
+      let q = k; if (src[q] === '*') q++;
+      const g1 = _ipReadGroup(src, q, end), g2 = (w === 'subimport' || w === 'import') && g1 ? _ipReadGroup(src, g1.end, end) : null;
+      const g = g2 || g1;
+      if (g && /^[\w./\-]+$/.test(g.body.trim())) {
+        let fn = g.body.trim().replace(/^.*\//, ''); if (!/\.[A-Za-z]+$/.test(fn)) fn += '.tex';
+        ctx.warn('input_missing', { file: fn }, lineOf(i));
+        const it = _ipCopyAttrs(attrs); it.i = true;
+        b.push('[' + fn + ' — not uploaded]', it);
+        i = g.end; return i;
+      }
+    }
+    // \doi{10.1016/…} (bibliography styles that print the DOI)
+    if (w === 'doi') { const g = _ipReadGroup(src, k, end); if (g) { b.push('doi:' + _ipUnescapeUrl(g.body), attrs); i = g.end; return i; } }
+    // a TeX conditional in running text: spacing only (\ifdim\lastskip<\medskipamount \removelastskip\penalty55\medskip\fi)
+    // → nothing; one that defines (\ifx\csname natexlab\endcsname\relax\def\natexlab#1{#1}\fi) → only its test goes, the
+    // \def runs as before and \fi is invisible
+    if (/^(ifx|ifdim|ifnum|ifcsname|ifdefined|ifundefined)$/.test(w)) {
+      const fi = /\\fi(?![A-Za-z])/.exec(src.slice(k, Math.min(end, k + 300)));
+      const span = fi ? src.slice(k, k + fi.index) : '';
+      if (fi && !/\\if/.test(span) && !_IP_DOCX_DEF_RE.test(span) &&
+          /\\(?:removelastskip|penalty|vskip|medskip|smallskip|bigskip|relax|undefined|csname|unskip|par|hskip|kern)(?![A-Za-z])/.test(span)) { i = k + fi.index + 3; return i; }
+      const tok = '(?:\\\\csname[\\s\\S]*?\\\\endcsname|\\\\[A-Za-z@]+|-?[\\d.]+\\s*(?:pt|em|ex|mm|cm|in|bp)?|\\S)';
+      const tm = new RegExp('^\\s*' + (w === 'ifx' ? tok + '\\s*' + tok : w === 'ifcsname' ? '[\\s\\S]*?\\\\endcsname' : w === 'ifdefined' || w === 'ifundefined' ? tok : tok + '\\s*[<>=]\\s*' + tok)).exec(src.slice(k, Math.min(end, k + 200)));
+      if (tm) { i = k + tm[0].length; return i; }
+    }
+    // \footnotemark[n] (a footnote whose text is a later \footnotetext): the mark, as a superscript
+    if (w === 'footnotemark') {
+      const oo = _ipReadOptional(src, k, end);
+      const sa = _ipCopyAttrs(attrs); sa.sup = true;
+      // R260: \footnotemark[\value{footnote}] (authblk's \samethanks, 1501.00481) = the latest footnote's number
+      const fmk = oo ? (/^\s*\\(?:value\s*\{\s*footnote\s*\}|thefootnote)\s*$/.test(oo.body) ? String(ctx.footnotes.length - (ctx.blankNotes || 0)) : oo.body.trim()) : String(ctx.footnotes.length - (ctx.blankNotes || 0) + 1);   // R260g: \blfootnote takes no number
+      b.push(fmk, sa); i = oo ? oo.end : _ipSkipEmptyGroup(src, k, end); return i;
+    }
+    const cyr = /^(cyr|CYR)([a-z]+)$/i.exec(w);
+    if (cyr && _IP_CYR[cyr[2].toLowerCase()]) { const ch = _IP_CYR[cyr[2].toLowerCase()]; b.push(cyr[1] === 'CYR' ? ch.toUpperCase() : ch, attrs); i = _ipSkipEmptyGroup(src, k, end); return i; }
+    if (w === 'ding' || w === 'symbol' || w === 'numprint' || w === 'textipa') {
+      const g = _ipReadGroup(src, k, end);
+      if (g) {
+        let s = null;
+        if (w === 'ding') { const n = parseInt(g.body, 10); s = /^\s*\d+\s*$/.test(g.body) ? _ipDingChar(n) : null; }
+        else if (w === 'symbol') { const t = g.body.trim(); const n = /^\d+$/.test(t) ? parseInt(t, 10) : /^"[0-9A-Fa-f]+$/.test(t) ? parseInt(t.slice(1), 16) : /^'[0-7]+$/.test(t) ? parseInt(t.slice(1), 8) : NaN; s = n >= 32 && n < 0x110000 ? String.fromCodePoint(n) : null; }
+        else if (w === 'numprint') s = g.body.trim();
+        else s = g.body.replace(/\\super\s*([A-Za-z])/g, function (m, c) { return { h: 'ʰ', j: 'ʲ', w: 'ʷ', n: 'ⁿ' }[c] || c; })
+                     .replace(/\\textctc\s*\{?\s*\}?/g, 'ɕ').replace(/[A-Z@0-9:;"]/g, function (c) { return _IP_TIPA[c] || c; });
+        if (s !== null && !/\\/.test(s)) { b.push(s, attrs); i = g.end; return i; }
+      }
+    }
+    // an accent on a dotless letter: \u\i, \'\i, \v\j (1201.0318 "Mogulski\u\i" printed "\uı")
+    if (IMPORT_ACCENTS[w] && w.length === 1) {
+      const dm = /^\s*\\([ij])(?![A-Za-z])/.exec(src.slice(cw.wordEnd, Math.min(end, cw.wordEnd + 8)));
+      if (dm) { b.push(_ipCompose(dm[1], IMPORT_ACCENTS[w], w), attrs); i = cw.wordEnd + dm[0].length; return i; }
+    }
+  }
+  // R260l docx mode: a command an uploaded .cls / .sty defines as a whole page (\makecopyright{2017}) — not invented,
+  // not red: dropped, and the report names the file that defines it
+  if (ctx.docx.pageCmds && _ipHas(ctx.docx.pageCmds, w)) {
+    ctx.warn('class_page_dropped', { cmd: w, file: ctx.docx.pageCmds[w] }, lineOf(i));
+    i = _ipSkipArgs(src, k, end); return i;
+  }
+  return undefined;
+}
+
+/** R237 docx mode: environments met in running text — wrappers whose content is text, commutative diagrams, pictures;
+ * true = handled (R299: from _ipInlineInto's \begin chain). */
+function _ipDocxInlineEnv(ctx, b, src, i, en, bounds, o, attrs, lineOf) {
+  if (_ipHas(_IP_DOCX_INLINE_WRAP_ENVS, en.name)) {
+    // R237: wrappers whose content is text (CJK, sideways, turn …) met inline: the content after their arguments
+    const s0 = _ipSkipArgs(src, en.end, bounds.closeStart, _IP_DOCX_INLINE_WRAP_ENVS[en.name]);
+    _ipInlineInto(ctx, b, src, s0, bounds.closeStart, o, _ipCopyAttrs(attrs));
+    return true;
+  }
+  if (/^(tikzcd|xy)$/.test(en.name)) {
+    // R237: a commutative diagram in a cell / argument is drawn like one in an equation (R232 option A)
+    _ipPushMath(ctx, b, { latex: src.slice(i, bounds.closeEnd), kind: 'bracket', display: false }, o, lineOf(i));
+    return true;
+  }
+  if (_IP_DOCX_PICTURE_ENVS[en.name.replace(/\*$/, '')]) {
+    // R237: a picture inside a table cell / box / heading cannot be drawn: a visible marker (as inside equations),
+    // never its source as text (1901.00093: 6 tikzpictures in a tabular printed 400 commands)
+    ctx.warn('tikz_not_converted', {}, lineOf(i));
+    const it = _ipCopyAttrs(attrs); it.i = true;
+    b.push(_IP_DOCX_PICTURE_ENVS[en.name.replace(/\*$/, '')], it);
+    return true;
+  }
+  return false;
+}
+
+/** R210 / R260 D-5 docx mode: a citation as the converter's marker (\footcite: a footnote holding it). R299: from _ipInlineInto. */
+function _ipDocxCite(ctx, b, w, keys, pre, post, o, attrs, line) {
+  const cmd = _IP_DOCX_CITE_ALIAS[w] || w;
+  const mk = '\uE010C' + (cmd === 'footcite' ? 'cite' : cmd) + '\x1f' + keys.join(',') + '\x1f' + pre + '\x1f' + post + '\x1f' + line + '\uE011';   // R210: + source line
+  if (cmd === 'footcite' && o.mode !== 'footnote') {
+    // R260 D-5: biblatex \footcite{k} \u2014 a footnote holding the citation (in a footnote already: the citation)
+    const n = ctx.footnotes.length + 1;
+    ctx.footnotes.push({ n: n, runs: [{ t: 'txt', s: mk + '.' }] });
+    ctx.stats.footnotes++;
+    b.push('\uE010D' + n + '\uE011', attrs);
+  } else b.push(mk, attrs);
+  ctx.stats.citations++;
+}
+
+/** R210 docx mode: a heading keeps its command and star for the writer (numbering, TOC). */
+function _ipDocxHeading(h, cmd, star) { h.docx = { cmd: cmd, star: star }; }
+
+/** R209 / R210 / R260 D-2 / R260l / R260n / R260q docx mode: block commands of the Word document — \appendix, front-matter
+ * commands, \tableofcontents, lists of figures / tables, command patches, \Tree, \epigraph, line spacing, thesis meta and
+ * length assignments, counter commands, \def\the… → the index after it, or undefined (R299: from _ipParseBlocks; each
+ * branch's `continue` is `return i`). */
+function _ipDocxBlockCmd(ctx, src, i, cw, w, end, o, pushBlock) {
+  if (w === 'appendix') {
+    pushBlock({ t: 'docxmark', docx: { appendix: true } });
+    i = cw.next; return i;
+  }
+  if (ctx.front && (ctx.front.at = _ipDocxFrontCollect(ctx, w, src, cw.next, end)) >= 0) {
+    i = ctx.front.at; return i;                              // R260 D-2: an affiliation / e-mail of the front matter
+  }
+  if (_IP_DOCX_FRONT_CMDS[w] !== undefined) {
+    // R210 docx mode: amsart / revtex front-matter commands — addresses and running heads print nothing in the body;
+    // \keywords{…} / \subjclass[2010]{…} become one labelled line
+    let k = cw.next; const lead = _IP_DOCX_FRONT_CMDS[w];
+    const o0 = _ipReadOptional(src, k, end); if (o0) k = o0.end;
+    const g = _ipReadGroup(src, k, end); if (!g) { i = cw.next; return i; }
+    k = g.end;
+    if (w === 'markboth') { const g2 = _ipReadGroup(src, k, end); if (g2) k = g2.end; }
+    if (lead === '*') {
+      const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'para', depth: 0 }).map(function (r) { return r.t === 'txt' ? Object.assign({}, r, { i: true }) : r; });
+      pushBlock({ t: 'para', align: 'center', runs: runs, docx: { front: w } });
+    } else if (lead) {
+      const runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'para', depth: 0 });
+      pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: lead + (o0 && w === 'subjclass' ? ' (' + o0.body.trim() + ')' : '') + ': ', i: true }].concat(runs), docx: { front: w } });
+    }
+    i = k; return i;
+  }
+  if (w === 'tableofcontents') {
+    pushBlock({ t: 'docxmark', docx: { toc: true } });
+    i = cw.next; return i;
+  }
+  if ((w === 'listoffigures' || w === 'listoftables' || (w === 'listof' && _ipGroupCloses(src, cw.next, end)))) {
+    // R260l: a list of figures / tables — a Word table-of-figures field under LaTeX's heading (\listfigurename …);
+    // float's \listof{type}{Title} too (the core leaves a float type it cannot list as written)
+    let k = cw.next, type = w === 'listoftables' ? 'table' : 'figure', title = null;
+    if (w === 'listof') {
+      const g1 = _ipReadGroup(src, k, end), g2 = g1 && _ipReadGroup(src, g1.end, end);
+      if (!g2) { i = cw.next; return i; }
+      type = g1.body.trim(); k = g2.end;
+      const tr = _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'heading', depth: 0 });
+      title = tr;
+    } else title = [{ t: 'txt', s: w === 'listoftables' ? _ipDocxNameMacro(ctx, 'listtablename', 'List of Tables') : _ipDocxNameMacro(ctx, 'listfigurename', 'List of Figures') }];
+    pushBlock({ t: 'docxmark', docx: { lof: type, title: title, raw: src.slice(i, k).replace(/\s+/g, ' '), line: _ipLine(ctx, i) } });
+    i = k; return i;
+  }
+  if (_ipHas(_IP_DOCX_PATCH_CMDS, w) && _ipDocxPatchEnd(ctx, w, src, cw.next, end) >= 0) {
+    // R260l: \appto\listoffigures{…} (2601.05515) patches a command — no output, and not a call of it
+    i = _ipDocxPatchEnd(ctx, w, src, cw.next, end); return i;
+  }
+  if (w === 'Tree' && /^\s*\[/.test(src.slice(cw.next, cw.next + 40))) {
+    // R260n: qtree's \Tree [.S [.NP …] …] — a drawing: the placeholder box, not its source
+    let q = src.indexOf('[', cw.next), d = 0;
+    for (; q < end; q++) { const c = src[q]; if (c === '\\') { q++; continue; } if (c === '[') d++; else if (c === ']' && --d === 0) { q++; break; } }
+    if (d === 0) {
+      ctx.warn('unknown_environment', { env: 'qtree' }, _ipLine(ctx, i)); ctx.stats.unknownEnvironments++;
+      pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: IMPORT_DRAWING_PLACEHOLDER.replace('{env}', 'qtree'), b: true }], docx: { drawing: 'qtree' } });
+      i = q; return i;
+    }
+    i = cw.next; return i;
+  }
+  if (w === 'epigraph' && _ipGroupCloses(src, cw.next, end)) {
+    // R260l: epigraph.sty — the quotation in a block of \epigraphwidth at the right, a rule under it, the source
+    // right-aligned below (the package's defaults: width 0.4\textwidth, rule 0.4pt; \setlength changes them)
+    // the source may follow one line break or comment lines, as TeX reads an argument (2501.00718) — not a blank line
+    const g1 = _ipReadGroup(src, cw.next, end);
+    const gap = /^[ \t]*(?:%[^\n]*)?(?:\n[ \t]*(?:%[^\n]*\n[ \t]*)*)?(?=\{)/.exec(src.slice(g1.end, g1.end + 400));
+    const p2 = gap ? g1.end + gap[0].length : g1.end;
+    const g2 = _ipGroupCloses(src, p2, end) ? _ipReadGroup(src, p2, end) : null;
+    const ep = ctx.docx.epi || (ctx.docx.epi = { w: { f: 0.4 }, rule: 0.4 });
+    const tr = _ipParseInline(ctx, g1.bodyStart, g1.bodyEnd, { mode: 'para', depth: 0 });
+    const sr = g2 ? _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'para', depth: 0 }) : [];
+    pushBlock({ t: 'para', align: null, runs: tr, docx: { epigraph: 'text', w: ep.w, rule: ep.rule } });
+    if (!_ipRunsEmpty(sr)) pushBlock({ t: 'para', align: 'right', runs: sr, docx: { epigraph: 'source', w: ep.w } });
+    i = g2 ? g2.end : g1.end; return i;
+  }
+  if (_ipDocxSpacingCmd(src, w, cw.next, end)) {
+    // R260q: \doublespacing / \setstretch{1.5} / \linespread{2} / \renewcommand{\baselinestretch}{1.3} in the body —
+    // the line spacing from here on (the writer spaces the body text, as setspace does)
+    // inside an environment (an algorithm float's \setstretch{1.5}, 2001.03780) it ends with it: nothing to carry
+    const sp = _ipDocxSpacingCmd(src, w, cw.next, end);
+    if (src === ctx.src && end === ctx.docxTopEnd) pushBlock({ t: 'docxmark', docx: { spacing: 'set', v: sp.v, kind: sp.kind } });
+    i = sp.end; return i;
+  }
+  if ((src === ctx.src && _ipDocxThesisMeta(ctx, w, cw.next, end)) || (/^(setlength|addtolength|settowidth|settoheight|settodepth)$/.test(w) && _ipDocxLengthCmd(ctx, w, src, cw.next, end) >= 0)) {
+    // R260l: \advisor{…} (title block) / \setlength\name{…} (an assignment, no output) — read by the shared reader
+    const next = _ipHandleSharedCommand(ctx, cw, i, end);
+    i = next >= 0 ? next : cw.next; return i;
+  }
+  if (_IP_DOCX_COUNTER_CMDS[w] !== undefined) {
+    // R209 docx mode: \setcounter{equation}{0}, \numberwithin, \mainmatter … keep their place for the writer's counters
+    let k = cw.next; const a = [];
+    for (let n = 0; n < _IP_DOCX_COUNTER_CMDS[w]; n++) { const g = _ipReadGroup(src, k, end); if (!g) break; a.push(g.body.trim()); k = g.end; }
+    pushBlock({ t: 'docxmark', docx: { cmd: w, args: a } });
+    i = k; return i;
+  }
+  if ((w === 'def' || w === 'renewcommand' || w === 'newcommand') && /^\s*\{?\s*\\the[A-Za-z]+/.test(src.slice(cw.next, cw.next + 40))) {
+    // R209 docx mode: \def\theequation{2.\arabic{equation}} in the body — the definition, at its place
+    const next = _ipHandleSharedCommand(ctx, cw, i, end);
+    const k = next >= 0 ? next : cw.next;
+    pushBlock({ t: 'docxmark', docx: { cmd: 'the', raw: src.slice(i, k) } });
+    i = k; return i;
+  }
+  return undefined;
+}
+
+/** R222 docx mode: a caption is a centred block the writer numbers by its float (an empty one too). */
+function _ipDocxCaption(pushBlock, runs, o) { pushBlock({ t: 'para', align: 'center', runs: runs, docx: { cap: String(o.float || 'figure').replace(/\*$/, '') } }); }
+
+/** R222 / R237 / R260g / R260l docx mode: inline units a paragraph end must not cut — command patches, \subfloat, boxes,
+ * \blfootnote, TeX conditionals without definitions → the index after them, or undefined (R299: from _ipParagraphEnd). */
+function _ipDocxParEndSkip(ctx, src, j, cw, w, end) {
+  // R260l docx mode: a command patch holds the name of a block command (\appto\listoffigures{…}) — it is one unit
+  if (_ipHas(_IP_DOCX_PATCH_CMDS, w)) { const pe = _ipDocxPatchEnd(ctx, w, src, cw.wordEnd, end); if (pe >= 0) { j = pe; return j; } }
+  // R222 docx mode: \subfloat[…]{\label{x}\includegraphics…} is one inline unit — the image inside must not end the
+  // paragraph in the middle of the group (2101.00114 lost the label's last character, "cona011" → "cona01")
+  if ((w === 'subfloat' || w === 'subfigure')) { j = _ipSkipArgs(src, cw.wordEnd, end, 3); return j; }
+  // R237 docx mode: a \vbox / \hbox group is inline too — the \hrule of a hand-drawn QED box ended the paragraph inside it
+  if ((w === 'vbox' || w === 'vtop' || w === 'hbox')) { j = _ipSkipArgs(src, cw.wordEnd, end, 1); return j; }
+  // R260g docx mode: \blfootnote's text is often several lines with blank ones (coling2020: the licence after a comment
+  // line and a blank line) — the note is one unit, a blank line inside it does not end the paragraph around it
+  // (R260h: only a group that closes — an unclosed one would take the rest of the document into the paragraph)
+  if (w === 'blfootnote' && _ipGroupCloses(src, cw.next, end)) { j = _ipReadGroup(src, cw.next, end).end; return j; }
+  // R237 docx mode: a TeX conditional without definitions inside stays in the paragraph up to its \fi (the inline
+  // reader drops it whole); one with a \def keeps the old split so the definition still runs
+  if (/^(ifx|ifdim|ifnum|ifcsname|ifdefined)$/.test(w)) {
+    const fi = /\\fi(?![A-Za-z])/.exec(src.slice(cw.wordEnd, Math.min(end, cw.wordEnd + 300)));
+    const span = fi ? src.slice(cw.wordEnd, cw.wordEnd + fi.index) : '';
+    if (fi && !/\\if/.test(span) && !_IP_DOCX_DEF_RE.test(span)) { j = cw.wordEnd + fi.index + 3; return j; }
+  }
+  return undefined;
+}
+
+/** R222 docx mode: a short name for a definition command (`\newcommand\nc{\newcommand}`, 1601.00163: every lemma is
+ * `\nc{\lem}[2]{\begin{lemma}\label{lem:#1} #2\end{lemma}}`) defines like the command it stands for. */
+function _ipDocxDefinerAlias(ctx, cw) {
+  if (_ipHas(ctx.macros.zero, cw.word)) {
+    const al = /^\s*\\((?:re|provide)?newcommand|def|gdef|DeclareRobustCommand)\s*$/.exec(ctx.macros.zero[cw.word]);
+    if (al) cw = Object.assign({}, cw, { word: al[1] });
+  }
+  return cw;
+}
+
+/** R260 D-2: every \author is kept (authblk / elsarticle / revtex give one per author; the last one used to win). */
+function _ipDocxAuthor(ctx, o, runs) {
+  if (ctx.front && !ctx.madeTitle) {
+    if (!ctx.front.many) ctx.front.authors.length = 0;
+    ctx.front.authors.push({ mark: o ? o.body.trim() : '', runs: runs });
+  }
+}
+
+/** R260l / R260 D-2 docx mode: \advisor{…} and its siblings (title-block lines), length assignments, front-matter commands →
+ * the index after them, or undefined (R299: from _ipHandleSharedCommand). */
+function _ipDocxSharedCmd(ctx, cw, w, i, end) {
+  const src = ctx.src;
+  // R260l docx mode: \advisor{…} and its siblings — a line of the title block (the class's own title page is not made)
+  if (_ipDocxThesisMeta(ctx, w, cw.next, end)) {
+    let k = cw.next;
+    const o = _ipReadOptional(src, k, end); if (o) k = o.end;
+    const g = _ipReadGroup(src, k, end);
+    if (g && g.body.trim()) {
+      // R260l F5: \prevdegrees{B.S. … \\ S.M. …} keeps its line breaks (paragraph mode; a heading would join them)
+      let runs = _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: _IP_DOCX_THESIS_META[w] === '-' ? 'para' : 'heading', depth: 0 }), q = g.end;
+      // mitthesis \supervisor{Isaac L. Chuang}{Professor of Physics}: a second argument on the same line is the title
+      const g2 = /^[ \t]*\{/.test(src.slice(q, q + 20)) ? _ipReadGroup(src, q, end) : null;
+      // (R260l F5b: kept apart — mitthesis prints name and title as two lines of a right-aligned block)
+      let runs2 = null;
+      if (g2 && g2.body.trim()) { runs2 = _ipParseInline(ctx, g2.bodyStart, g2.bodyEnd, { mode: 'heading', depth: 0 }); q = g2.end; }
+      (ctx.thesisMeta = ctx.thesisMeta || []).push({ cmd: w, runs: runs, runs2: runs2 });
+      ctx.warn('thesis_meta', { cmd: w }, _ipLine(ctx, i));
+      return q;
+    }
+  }
+  { const q = _ipDocxLengthCmd(ctx, w, src, cw.next, end); if (q >= 0) return q; }
+  if (ctx.front) { const fc = _ipDocxFrontCollect(ctx, w, src, cw.next, end); if (fc >= 0) return fc; }
+  return undefined;
+}
+
+/** R260 D-3 docx mode: longtable → the writer's table (R299: from _ipHandleEnv). */
+function _ipDocxEnvTable(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) {
+  if (name === 'longtable') { _ipDocxLongtable(ctx, bodyStart, bodyEnd, line, pushBlock); return after; }
+  return undefined;
+}
+
+/** R210 docx mode: a float's bounds for the writer (subfigure numbers). */
+function _ipDocxFloatMark(pushBlock, kind, name) { const d = {}; d[kind] = name.replace(/\*$/, ''); pushBlock({ t: 'docxmark', docx: d }); }
+
+/** R260l F5 docx mode: mitthesis' abstractpage = its "Abstract" page (the class wraps the abstract environment). */
+function _ipDocxEnvAlias(name) { return name === 'abstractpage' ? 'abstract' : name; }
+
+/** R260q docx mode: setspace's environments (R299: from _ipHandleEnv). */
+function _ipDocxEnvSpacing(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) {
+  const src = ctx.src;
+  // R260q docx mode: setspace's environments — that line spacing for their body, the one before after it
+  if (_ipHas(_IP_DOCX_SPACING_ENVS, name)) {
+    let s = bodyStart, v = _IP_DOCX_SPACING_ENVS[name];
+    if (v === 'arg') { const g = _ipReadGroup(src, s, bodyEnd); v = g && /^\s*\d*\.?\d+\s*$/.test(g.body) ? parseFloat(g.body) : null; if (g) s = g.end; }
+    if (v !== null) pushBlock({ t: 'docxmark', docx: { spacing: 'push', v: v, kind: 'setspace' } });
+    _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
+    if (v !== null) pushBlock({ t: 'docxmark', docx: { spacing: 'pop' } });
+    return after;
+  }
+  return undefined;
+}
+
+/** R260b docx mode: a minipage's width is the \linewidth of the figures in it (nested: against the enclosing one); true = pushed. */
+function _ipDocxMinipageWidth(ctx, src, s, bodyEnd) {
+  if (!ctx.lwStack) return false;
+  let mpLw = false;
+  let q = s; for (let a = 0; a < 3; a++) { const op = _ipReadOptional(src, q, bodyEnd); if (!op) break; q = op.end; }
+  const wg = _ipReadGroup(src, q, bodyEnd);
+  if (wg && /width|^\s*[\d.]+\s*(pt|cm|mm|in|bp)\s*$/.test(wg.body)) { ctx.lwStack.push(_ipDocxNestLw(wg.body.trim(), ctx.lwStack[ctx.lwStack.length - 1])); mpLw = true; }
+  return mpLw;
+}
+function _ipDocxMinipageEnd(ctx) { ctx.lwStack.pop(); }
+
+/** R209 docx mode: the bibliography items as the writer's list (R299: from _ipHandleEnv). */
+function _ipDocxEnvBib(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) {
+  if (name === 'thebibliography') return _ipDocxBibliography(ctx, bodyStart, bodyEnd, o, pushBlock, after);
+  return undefined;
+}
+
+/** R209 docx mode: a numbered theorem's number is the writer's (a marker). */
+function _ipDocxTheoremNumber(ctx, name) { return ctx.docx.thm[name] && ctx.docx.thm[name].counter ? '\uE012' : ''; }
+
+/** R209 docx mode: the theorem's marker before its lead. */
+function _ipDocxTheoremLead(lead, name) { lead.unshift({ t: 'txt', s: '\uE010T' + name + '\uE011', b: true }); }
+
+/** R213 docx mode: a theorem's bounds (a preview never cuts inside one). */
+function _ipDocxTheoremMark(pushBlock, kind, name) { pushBlock({ t: 'docxmark', docx: kind === 'start' ? { thm: 'start', env: name } : { thm: 'end' } }); }
+
+/** R210 / R222 / R232 / R237 docx mode: environments the Word document reads as content — list / trivlist, algorithmic,
+ * subequations, appendices, any environment not opaque (floats, subfigures, algorithm2e), tikz-cd in running text → the
+ * index after it, or undefined (R299: from _ipHandleEnv, verbatim). */
+function _ipDocxEnvContent(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) {
+  const src = ctx.src;
+  // R210 docx mode: an environment the parser does not know is read as content (its \caption, \label, equations count),
+  // except picture-like ones, which stay as source. algorithm / subfigure floats keep their own caption counters
+  // R237 docx mode: LaTeX's \begin{list}{label}{set-up} is a list (numbered when the label prints a counter); its set-up
+  // (\usecounter \topsep=0pt …) printed as text. trivlist (theorem / proof environments built on it) is its body.
+  if ((name === 'list' || name === 'trivlist')) {
+    if (name === 'trivlist') { _ipParseBlocks(ctx, out, bodyStart, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float }); return after; }
+    const ws = function (q) { for (let m2; (m2 = /^(?:\s+|%[^\n]*(?:\n|$))/.exec(src.slice(q, q + 200))) && m2[0]; ) q += m2[0].length; return q; };
+    const gl = _ipReadGroup(src, ws(bodyStart), bodyEnd); let s = gl ? gl.end : bodyStart;
+    const gs = _ipReadGroup(src, ws(s), bodyEnd); if (gs) s = gs.end;
+    _ipParseList(ctx, out, gl && /\\(arabic|roman|Roman|alph|Alph|the[a-z]+|@arabic)/.test(gl.body) ? 'enumerate' : 'itemize', s, bodyEnd, o);
+    return after;
+  }
+  if (name === 'algorithmic') {           // R222: algorithmic / algpseudocode as numbered pseudo-code lines
+    _ipDocxAlgorithmic(ctx, bodyStart, bodyEnd, pushBlock);
+    return after;
+  }
+  if (name === 'subequations') {
+    // R222 docx mode: amsmath subequations — one equation number for the group (a \label right after \begin names it),
+    // the equations inside are that number + a, b, c (1601.00048 (6a), (6b))
+    pushBlock({ t: 'docxmark', docx: { subeq: 'start' } });
+    _ipParseBlocks(ctx, out, bodyStart, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
+    pushBlock({ t: 'docxmark', docx: { subeq: 'end' } });
+    return after;
+  }
+  if ((name === 'subappendices' || name === 'appendices' || name === 'appendix')) {
+    // appendix package: `appendices` = \appendix for its body; `subappendices` = sections A, B … inside the current chapter / section;
+    // R222: `\begin{appendix}` (LaTeX runs \appendix for it, 2501.00718)
+    pushBlock({ t: 'docxmark', docx: name !== 'subappendices' ? { appendix: true } : { subappendix: 'start' } });
+    _ipParseBlocks(ctx, out, bodyStart, bodyEnd, { nesting: o.nesting, align: o.align || null, float: o.float });
+    if (name === 'subappendices') pushBlock({ t: 'docxmark', docx: { subappendix: 'end' } });
+    return after;
+  }
+  if (!_IP_DOCX_OPAQUE_ENVS[name.replace(/\*$/, '')]) {
+    let s = bodyStart;
+    const o1 = _ipReadOptional(src, s, bodyEnd); if (o1) s = o1.end;
+    // a width / title argument right after \begin{…} (subfigure{0.5\textwidth}, minipage, tcolorbox[…]{title})
+    const g1 = /^\s*\{/.test(src.slice(s, s + 20)) ? _ipReadGroup(src, s, bodyEnd) : null;
+    if (g1 && /^\s*[-\d.]*\s*\\?[A-Za-z]*(width|height)\b|^\s*[-\d.]+\s*(pt|cm|mm|in|em|ex)\s*$/.test(g1.body)) s = g1.end;
+    // R260 item 7: subfigure{0.45\textwidth} / minipage{…}: \linewidth inside is that width (figure sizes)
+    const lwSet = !!(g1 && s === g1.end && !/height/.test(g1.body) && ctx.front);
+    // R260b: \linewidth here is the enclosing one (a minipage{0.5\linewidth} inside a subfigure{0.4\textwidth} = 0.2\textwidth)
+    const lwSpec = lwSet ? _ipDocxNestLw(g1.body.trim(), ctx.lwStack[ctx.lwStack.length - 1]) : '';
+    if (lwSet) ctx.lwStack.push(lwSpec);
+    const base = name.replace(/\*$/, '');
+    // R222: a float the source declares (newfloat \DeclareFloatingEnvironment, float \newfloat) keeps its own counter
+    // (2001.03780 suppfigure A.1 …); the writer reads its name / numbering from the preamble
+    const declared = new RegExp('\\\\(DeclareFloatingEnvironment\\s*(\\[[^\\]]*\\])?|newfloat)\\s*\\{\\s*' + base.replace(/[^A-Za-z0-9]/g, '\\$&') + '\\s*\\}').test(src);
+    const fl = /^algorithm\d*$/.test(base) ? 'algorithm' : (base === 'subfigure' || base === 'subtable') ? base : declared ? base : /^supp(figure|table)$/.test(base) ? base.slice(4) : o.float;
+    const a2e = ctx.docx.a2e && /^(algorithm\d*|procedure|function)$/.test(base);   // R222: algorithm2e pseudo-code lines
+    if (!a2e) ctx.warn('environment_read_as_text', { env: name }, line);
+    if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: lwSet ? { floatStart: fl, lw: lwSpec } : { floatStart: fl } });
+    if (!(a2e && _ipDocxAlgo2e(ctx, s, bodyEnd, out, pushBlock, { nesting: o.nesting, float: fl, proc: /^(procedure|function)$/.test(base) ? (base === 'function' ? 'Function' : 'Procedure') : null })))
+      _ipParseBlocks(ctx, out, s, bodyEnd, { nesting: o.nesting, align: o.align || null, float: fl });
+    if (lwSet) ctx.lwStack.pop();
+    if (fl && fl !== o.float) pushBlock({ t: 'docxmark', docx: { floatEnd: fl } });
+    return after;
+  }
+  // R232 docx mode: a tikz-cd diagram written in running text (tikzcd works outside math) is a display equation —
+  // the OMML engine draws it as a matrix with arrows (user decision: option A), instead of source lines
+  if (name === 'tikzcd') {
+    const lb = _ipNewBuilder();
+    _ipPushMath(ctx, lb, { latex: src.slice(beginPos, after), kind: 'bracket', display: true }, o, line);
+    out.push({ t: 'para', align: null, runs: lb.runs });
+    return after;
+  }
+  return undefined;
+}
+
+/** R260n docx mode: a drawing we cannot draw — its placeholder box (R299: from _ipHandleEnv). */
+function _ipDocxEnvDrawing(ctx, out, name, beginPos, bodyStart, bodyEnd, after, line, o, pushBlock) {
+  // R260n docx mode: a drawing we cannot draw (forest, tikzpicture, pspicture …) — the placeholder box of a missing image,
+  // never its source in the Word body; a caption around it stays as for an image placeholder
+  if (_ipHas(_IP_DOCX_DRAWING_ENVS, name.replace(/\*$/, ''))) {
+    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: IMPORT_DRAWING_PLACEHOLDER.replace('{env}', name.replace(/\*$/, '')), b: true }], docx: { drawing: name.replace(/\*$/, '') } });
+    return after;
+  }
+  return undefined;
+}
+
+/** R209 docx mode: a \newtheorem's counter and parent for the writer. */
+function _ipDocxTheoremDefined(ctx, env, counter, within) { ctx.docx.thm[env] = { counter: counter, within: within }; }
+
+/** R260 D-2 docx mode: a \cortext / \fntext placed at its author by \corref / \fnref prints nothing here (once only); true = skip. */
+function _ipDocxNoteOnce(ctx, w, opt) {
+  const ntk = ctx.front && opt && (w === 'cortext' || w === 'fntext') ? ctx.front.notes[w + ':' + opt.body.trim()] : null;
+  if (ntk && ntk.used) return true;
+  if (ntk) ntk.used = true;
+  return false;
+}
+
+/** R260 D-2 docx mode: the collected front matter as title lines (authors, affiliations, e-mails), or null. */
+function _ipDocxFrontLinesOf(ctx) { return ctx.front ? _ipDocxFrontLines(ctx) : null; }
+
+/** R260l docx mode: a title line's role in the class's title block (author, previous degrees, right-aligned blocks). */
+function _ipDocxTitleRole(role) { return { docx: { titleRole: role } }; }
+
+/** R210 / R222 docx mode: what \ref prints for this list — its [label= / ref= / (a)] option and a \theenumi set before the first \item. */
+function _ipDocxListMarks(ctx, list, opt, src, s, items) {
+  if (opt) list.docx = { opt: opt.body };      // R210: label= / ref= / [(a)] for what \ref prints
+  if (items.length) {
+    // R222: \renewcommand{\theenumi}{…} before the first \item (1901.00082's romnum = enumerate + \theenumi (\roman{enumi}))
+    // holds for this list only
+    const head = src.slice(s, items[0].start).replace(/(^|[^\\])%[^\n]*/g, '$1');
+    const th = head.match(/\\(?:re)?newcommand\*?\s*\{?\\the(enum[iv]+)\}?\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}|\\def\s*\\the(enum[iv]+)\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}/g);
+    if (th) list.docx = Object.assign(list.docx || {}, { the: th.join('') });
+  }
+}
+
+/** R210 / R237 docx mode: the Word table's rules (\hline, booktabs, \cline …), spans and column spec (R299: from _ipParseTabular). */
+const _IP_DOCX_TABLE = {
+  start: function (spec) { return { spec: spec, rules: [], tail: [] }; },
+  ruleAt: _ipDocxRuleAt,
+  span: function (cell, cellText, mc, mr) {
+    const mcs = /^\s*\\multicolumn\s*\{\s*\d+\s*\}\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/.exec(cellText);
+    cell.docx = { colSpan: mc ? (parseInt(mc[1], 10) || 1) : 1, rowSpan: mr ? (parseInt(mr[2], 10) || 1) : 1, spec: mcs ? mcs[1] : null };
+    // \multicolumn{2}{c}{\multirow{3}{*}{x}}: both
+    const inner = mc && /\\multirow\s*(\[[^\]]*\]\s*)?\{\s*(\d+)\s*\}/.exec(cellText); if (inner) cell.docx.rowSpan = parseInt(inner[2], 10) || 1;
+  },
+  covered: function () { return { runs: [], docx: { covered: true } }; },
+  done: function (t, dx) { t.docx = dx; return t; },
+};
+
+/** R209 docx mode: the theorem counters and user counters for the writer. */
+function _ipDocxResult(ctx, res) { res.docx = { thm: ctx.docx.thm, counters: Object.keys(ctx.docx.counters) }; }
+
+/**
+ * R269: \epsfig{file=…,opts} / \psfig{figure=…,opts} → \includegraphics[opts]{…}; \epsfbox{…} / \epsffile{…} → \includegraphics{…}.
+ * R269b S6: not inside what TeX reads literally (a comment, verbatim / lstlisting, \verb-like and \url-like arguments: the
+ * shared scanner _ipDocxLiteralSpans). N6: \epsfxsize=<dim> / \epsfysize=<dim> right before \epsfbox is its width / height.
+ * N5: each rewrite carries its index (lfxlegacy=N, an option no reader uses) — the original is found by it, not by text.
+ * One pass over the source, so the offsets the spans name stay true.
+ */
+const _IP_LEGACY_FIG_RE = /\\(epsfig|psfig)\s*\{((?:[^{}]|\{[^{}]*\})*)\}|(?:\\epsf([xy])size\s*=?\s*([-+]?(?:\d+\.?\d*|\.\d+)?\s*(?:\\[A-Za-z]+|pt|bp|mm|cm|in|pc|dd|cc|sp|em|ex))\s*)?\\epsf(?:box|file)\s*(?:\[[^\]]*\]\s*)?\{([^{}]*)\}/g;
+function _ipDocxLegacyFigures(src) {
+  const spans = _ipDocxLiteralSpans(src);
+  let si = 0;
+  const literal = function (at) {                       // spans are in source order and do not overlap; matches come in order
+    while (si < spans.length && spans[si].b <= at) si++;
+    return si < spans.length && spans[si].a <= at;
+  };
+  return src.replace(_IP_LEGACY_FIG_RE, function (m, cmd, body, xy, dim, boxFile, at) {
+    if (literal(at)) return m;
+    if (cmd) {
+      const parts = [], keep = []; let cur = '', dep = 0;
+      for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        if (ch === '{') dep++; else if (ch === '}') dep--;
+        if (ch === ',' && dep === 0) { parts.push(cur); cur = ''; continue; }
+        cur += ch;
+      }
+      parts.push(cur);
+      let file = null;
+      parts.forEach(function (p) {
+        const kv = /^\s*(file|figure)\s*=\s*([\s\S]*?)\s*$/.exec(p);
+        if (kv && file === null) file = kv[2].replace(/^\{([\s\S]*)\}$/, '$1');
+        else if (p.trim()) keep.push(p);
+      });
+      if (!file) return m;
+      return _ipLegacyOut(m, keep.join(','), file);
+    }
+    return _ipLegacyOut(m, xy ? (xy === 'x' ? 'width=' : 'height=') + dim.trim() : '', boxFile.trim());
+  });
+}
+/**
+ * The \includegraphics for a legacy call `m`: `[lfxlegacy=N,` + its options, the line breaks it loses inside the [ ] (whitespace
+ * there is nothing — every later line number stays). The original is kept by N: text kept as written (a picture
+ * environment, 1701.00390) shows what the author wrote (_ipDocxKeptSource).
+ */
+function _ipLegacyOut(m, opts, file) {
+  const n = _ipLegacyFig.length;
+  const nl = function (x) { return (x.match(/\n/g) || []).length; };
+  const head = '\\includegraphics[lfxlegacy=' + n + (opts ? ',' + opts : '');
+  let out = head + ']{' + file + '}';
+  const lost = nl(m) - nl(out);
+  if (lost > 0) out = head + new Array(lost + 1).join('\n') + ']{' + file + '}';
+  _ipLegacyFig.push({ rew: out, orig: m });
+  return out;
+}
+let _ipLegacyFig = [];
+
+/**
+ * R260i docx mode: `\url{http://a.com/x%20y}` in running text was cut at the `%` (read as a comment: "x%20y} end", the
+ * rest of the line lost). Inside the arguments TeX reads verbatim — the same set as R260h's kept-source scanner
+ * (`_ipDocxKeptSource`) — each `%` becomes U+E014 (one character for one: offsets and lines stay). Real comments are
+ * skipped whole (a commented-out \url stays a comment); verbatim-like environments are left as they are.
+ */
+function _ipDocxProtectPercent(src) {
+  let out = '', last = 0;
+  // an escaped `\%` stays as written (the URL reader turns it into % itself: 2301.01515 `10.1177\%2F\u2026`); `\\%` is a % after a `\\`
+  _ipDocxLiteralSpans(src).forEach(function (sp) {
+    if (sp.kind !== 'verb' && sp.kind !== 'url') return;
+    const t = src.slice(sp.a, sp.b); if (t.indexOf('%') < 0) return;
+    out += src.slice(last, sp.a) + t.replace(/(\\*)%/g, function (m, bs) { return bs.length % 2 ? m : bs + '\uE014'; }); last = sp.b;
+  });
+  return out + src.slice(last);
+}
+
+/**
+ * R269b (from R260i's scanner): the stretches TeX reads literally, in source order, never overlapping —
+ * { a, b, kind }: 'comment' (% to the line end), 'env' (a verbatim-like environment, begin to end), 'verb' (the argument of
+ * \verb \Verb \lstinline \mintinline …, any delimiter or {…}), 'url' (the {…} of \url \path \href \nolinkurl).
+ */
+function _ipDocxLiteralSpans(src) {
+  const n = src.length, spans = [];
+  let i = 0;
+  const groupEnd = function (k) {            // s[k] === '{' → after its matching '}' within 4000 characters, or -1
+    let d = 0;
+    for (let q = k; q < n && q < k + 4000; q++) { if (src[q] === '{') d++; else if (src[q] === '}' && --d === 0) return q + 1; }
+    return -1;
+  };
+  // R260j: `ch` in src[from …] within `lim` characters (and before the line ends with `line`), or -1 — bounded, so a repeated
+  // `\lstinline[` with no `]` (or `\verb|` with no closing `|`) does not rescan to the end each time (260 KB: 5 s)
+  const findIn = function (ch, from, lim, line) {
+    for (let q = from; q < n && q < from + lim; q++) { if (src[q] === ch) return q; if (line && src[q] === '\n') return -1; }
+    return -1;
+  };
+  while (i < n) {
+    const c = src[i];
+    if (c === '%') { const e = src.indexOf('\n', i), end = e < 0 ? n : e; spans.push({ a: i, b: end, kind: 'comment' }); i = end; continue; }
+    if (c !== '\\') { i++; continue; }
+    let j = i + 1;
+    while (j < n && /[A-Za-z]/.test(src[j])) j++;
+    if (j === i + 1) { i += 2; continue; }
+    const name = src.slice(i + 1, j);
+    let k = j;
+    if (name === 'begin') {
+      const m = /^\s*\{([A-Za-z@]+\*?)\}/.exec(src.slice(j, j + 60));
+      if (m && _ipHas(_IP_DOCX_VERB_ENVS, m[1])) {
+        const close = '\\end{' + m[1] + '}', e = src.indexOf(close, j), end = e < 0 ? n : e + close.length;
+        spans.push({ a: i, b: end, kind: 'env' }); i = end; continue;
+      }
+    } else if (_ipHas(_IP_DOCX_VERB_CMDS, name)) {
+      if (src[k] === '*') k++;
+      while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
+      if (src[k] === '[') { const e = findIn(']', k + 1, 400); if (e > 0) k = e + 1; }
+      if (name === 'mintinline' && src[k] === '{') { const e = groupEnd(k); if (e < 0) { i = j; continue; } k = e; }
+      if (src[k] === '{') { const e = groupEnd(k); if (e > 0) { spans.push({ a: k, b: e, kind: 'verb' }); i = e; continue; } }
+      else if (k < n && !/[\sA-Za-z]/.test(src[k])) {
+        const e = findIn(src[k], k + 1, 4000, true);                             // \verb ends on its line
+        if (e > 0) { spans.push({ a: k, b: e + 1, kind: 'verb' }); i = e + 1; continue; }
+      }
+    } else if (_ipHas(_IP_DOCX_URL_CMDS, name)) {
+      while (k < n && (src[k] === ' ' || src[k] === '\t')) k++;
+      if (src[k] === '{') { const e = groupEnd(k); if (e > 0) { spans.push({ a: k, b: e, kind: 'url' }); i = e; continue; } }
+    }
+    i = j;
+  }
+  return spans;
+}
+
+/**
+ * R260i: U+E014 back to `%` in every string of the parse result.
+ * R260j: in math source (`latex`) it comes back as `\%` — the math engine reads `%` as a comment ($\text{\url{x%y}}$ lost the
+ * URL) and its `\url` / `\href` reader turns `\%` into `%` itself.
+ */
+function _ipDocxRestorePercent(res) {
+  const seen = new Set();
+  (function walk(x) {
+    if (!x || typeof x !== 'object' || seen.has(x)) return;
+    seen.add(x);
+    for (const key in x) {
+      if (!Object.prototype.hasOwnProperty.call(x, key)) continue;
+      const v = x[key];
+      if (typeof v === 'string') { if (v.indexOf('\uE014') >= 0) x[key] = v.replace(/\uE014/g, key === 'latex' ? '\\%' : '%'); }
+      else if (v && typeof v === 'object') walk(v);
+    }
+  })(res);
+  return res;
+}
+
+/**
+ * R260b docx mode: a width written against \linewidth inside an environment that set the line width → the same width
+ * against that environment's own unit ("0.5\linewidth" in "0.4\textwidth" → "0.2\textwidth", in "6cm" → "3cm").
+ */
+function _ipDocxNestLw(spec, parent) {
+  const m = /^([\d.]*)\s*\\linewidth(?![A-Za-z])\s*$/.exec(spec);
+  const p = parent && /^([\d.]*)\s*(\\(?:textwidth|columnwidth|hsize)|cm|mm|in|pt|bp)\s*$/.exec(parent);
+  if (!m || !p) return spec;
+  const f = m[1] === '' ? 1 : parseFloat(m[1]), pf = p[1] === '' ? 1 : parseFloat(p[1]);
+  return f > 0 && pf > 0 ? String(+(f * pf).toFixed(6)) + p[2] : spec;
+}
+
+/**
+ * R242 B5 (docx mode): `\ifthenelse{\equal{a}{b}}{yes}{no}` (also `\isempty{a}`) whose test became plain text when the
+ * macro's arguments were put in is replaced by the branch TeX takes — before display math is taken out, so only one of
+ * `\Eq{*}{…}`'s two equations exists (1806.00230: both were written, the count drifted, `\equal` was printed).
+ */
+function _ipResolveIfthenelse(text) {
+  // between arguments TeX skips blanks and one line end (a blank line would be \par)
+  const grp = function (k) { const m = /^[ \t]*(?:\r?\n[ \t]*)?/.exec(text.slice(k, k + 200)); return _ipReadGroup(text, k + m[0].length, text.length); };
+  let out = '', i = 0, p;
+  while ((p = text.indexOf('\\ifthenelse', i)) >= 0) {
+    const k = p + 11;
+    if (/[A-Za-z]/.test(text.charAt(k))) { out += text.slice(i, k); i = k; continue; }
+    const g1 = grp(k), g2 = g1 && grp(g1.end), g3 = g2 && grp(g2.end);
+    const eq = g3 && /^\s*\\equal\s*\{([^{}\\]*)\}\s*\{([^{}\\]*)\}\s*$/.exec(g1.body);
+    const em = g3 && !eq && /^\s*\\isempty\s*\{([^{}\\]*)\}\s*$/.exec(g1.body);
+    if (!eq && !em) { out += text.slice(i, k); i = k; continue; }
+    const yes = eq ? eq[1].trim() === eq[2].trim() : em[1].trim() === '';
+    out += text.slice(i, p) + (yes ? g2.body : g3.body);
+    i = g3.end;
+  }
+  return out + text.slice(i);
+}
+
+/**
+ * R222 docx mode: theorem environments a class defines itself (no \newtheorem in the source). Springer's llncs / svjour3 /
+ * svmult (`\spnewtheorem`): theorem has its own counter (by section with envcountsect); the others count on their own,
+ * or with theorem under envcountsame (1601.00163: lemmas 1–7 next to Theorem 2). claim and proof are unnumbered.
+ */
+function _ipDocxClassTheorems(ctx, pre) {
+  const m = /\\documentclass\s*(?:\[([^\]]*)\])?\s*\{\s*(llncs|svjour3?|svmult|svmono)\s*\}/.exec(pre.replace(/(^|[^\\])%[^\n]*/g, '$1'));
+  if (!m) return;
+  const opts = m[1] || '';
+  const same = /\benvcountsame\b/.test(opts), sect = /\benvcountsect\b/.test(opts);
+  const set = function (env, label, counter, within) {
+    if (ctx.docx.thm[env]) return;                       // the source's own \newtheorem wins
+    ctx.docx.thm[env] = { counter: counter, within: within };
+    if (!_IP_THEOREM_ENVS[env] && !ctx.theoremEnvs[env]) ctx.theoremEnvs[env] = label;
+  };
+  set('theorem', 'Theorem', 'theorem', sect ? 'section' : null);
+  set('claim', 'Claim', null, null);
+  set('proof', 'Proof', null, null);
+  ['case', 'conjecture', 'corollary', 'definition', 'example', 'exercise', 'lemma', 'note', 'problem', 'property',
+    'proposition', 'question', 'solution', 'remark'].forEach(function (env) {
+    set(env, env.charAt(0).toUpperCase() + env.slice(1), same ? 'theorem' : env, !same && sect ? 'section' : null);
+  });
+}
+
+/**
+ * R222 docx mode: an algorithm2e body as numbered pseudo-code lines (one paragraph each, keywords bold, indented by
+ * depth) instead of its source. Line numbers follow algorithm2e (pdflatex runs, 2026-11-05): with `linesnumbered` every
+ * line counts — statements (`\;`, `\\`), block heads, `else` lines, `until` lines and `end` lines (none with `noend`,
+ * none after the u-forms \uIf / \uElseIf / \uElse / \uCase); a line that starts with `\nl` / `\lnl` counts twice
+ * (1701.00305: 2, 4, 6 …). Without it only `\nl` / `\lnl` lines count, once. `\KwIn`-like lines, `\tcp` / `\tcc`
+ * comment lines and `\nonl` lines take no number. A one-line form (`\lIf{c}{s}`, `\lForEach` …) is one line.
+ * A \label names its line's number; on a line without one it keeps \@currentlabel (the last numbered line, or the
+ * caption, which a \caption anywhere in the body resets to). \caption (+ \label) is parsed as the float's caption.
+ * Returns false when the body has no algorithm2e line at all (the caller reads it as content).
+ */
+function _ipDocxAlgo2e(ctx, s, e, out, pushBlock, o) {
+  const src = ctx.src, a = ctx.docx.a2e;
+  const BLOCK2 = { For: 'for|do', ForEach: 'foreach|do', ForAll: 'forall|do', While: 'while|do', If: 'if|then', uIf: 'if|then',
+    ElseIf: 'else if|then', uElseIf: 'else if|then', Switch: 'switch|do', Case: 'case|do', uCase: 'case|do' };
+  const BLOCK1 = { Else: 'else', uElse: 'else', Begin: 'begin', Other: 'otherwise' };
+  const UFORM = { uIf: 1, uElseIf: 1, uElse: 1, uCase: 1, Other: 1 };
+  Object.keys(a.kw2).forEach(function (n) { BLOCK2[n] = a.kw2[n]; });
+  Object.keys(a.kw1).forEach(function (n) { BLOCK1[n] = a.kw1[n]; });
+  const INPUT = { KwIn: 'Input', KwOut: 'Output', KwData: 'Data', KwResult: 'Result', Input: 'Input', Output: 'Output', Data: 'Data', Result: 'Result' };
+  Object.keys(a.input).forEach(function (n) { INPUT[n] = a.input[n]; });
+  const lines = [];                      // { num, depth, tex } | { cap: [start, end] }
+  let line = 0, cur = null, numbered = a.linesnumbered, ln = null, depth = 0, any = false;
+  const ws = function (k, lim) {
+    for (;;) {
+      while (k < lim && /\s/.test(src[k])) k++;
+      if (src[k] === '%') { const n = src.indexOf('\n', k); k = n < 0 || n > lim ? lim : n + 1; continue; }
+      return k;
+    }
+  };
+  const grp = function (k, lim) { k = ws(k, lim); if (src[k] !== '{') return null; const g = _ipGroupEnd(src, k, lim); return { b: k + 1, e: g - 1, end: g }; };
+  const paren = function (k, lim) {           // \If(comment){…}: the comment in ( ) — returns [end, text]
+    const q = ws(k, lim); if (src[q] !== '(') return [k, ''];
+    let d = 0; for (let m = q; m < lim; m++) { if (src[m] === '\\') { m++; continue; } if (src[m] === '{') d++; else if (src[m] === '}') d--; else if (src[m] === ')' && d === 0) return [m + 1, src.slice(q + 1, m)]; }
+    return [k, ''];
+  };
+  const startLine = function (extra, nonum) {
+    if (ln) return;
+    let num = null;
+    if (!nonum && (numbered || extra)) { line += numbered && extra ? 2 : 1; num = String(line); cur = num; }
+    ln = { num: num, depth: depth, tex: '', marks: [] }; lines.push(ln);
+  };
+  const endLine = function () { ln = null; };
+  const put = function (t) { startLine(false); ln.tex += t; };
+  // a label's marker is kept beside the line's LaTeX, not in it — the key would be read as LaTeX (review: a_b, l~1)
+  const label = function (key) {
+    key = _ipDocxKey(key);
+    startLine(false);
+    const num = ln.num !== null ? ln.num : cur;
+    ln.marks.push(num !== null ? '\uE010F' + key + '\x1f' + num + '\uE011' : '\uE010L' + key + '\uE011');
+  };
+  const kw = function (w) { return '\\textbf{' + w + '}'; };
+  const comment = function (k, lim, inline) {           // \tcp{…} / \tcp*[f]{…} / \tcc…: returns end
+    let q = k; const star = src[q] === '*'; if (star) q++;
+    const op = _ipReadOptional(src, q, lim); if (op) q = op.end;
+    const g = grp(q, lim); if (!g) return q;
+    const isC = /tcc$/.test(src.slice(k - 3, k));
+    const t = '\\textit{' + (isC ? '/* ' : '// ') + src.slice(g.b, g.e) + (isC ? ' */' : '') + '}';
+    if (inline || star) put(' ' + t);
+    else { endLine(); startLine(false, true); ln.tex += t; endLine(); }
+    return g.end;
+  };
+  function walk(k, lim) {
+    while (k < lim) {
+      const ch = src[k];
+      if (ch === '%') { const n = src.indexOf('\n', k); k = n < 0 || n > lim ? lim : n + 1; continue; }
+      if (/\s/.test(ch)) { if (ln) ln.tex += ' '; k++; continue; }
+      if (ch !== '\\') {
+        if (ch === '{') { const g = _ipGroupEnd(src, k, lim); put('{'); walk(k + 1, g - 1); put('}'); k = g; continue; }
+        put(ch); k++; continue;
+      }
+      if (src[k + 1] === ';') { startLine(false); endLine(); any = true; k += 2; continue; }
+      if (src[k + 1] === '\\') { startLine(false); endLine(); k += 2; const op = _ipReadOptional(src, k, lim); if (op) k = op.end; continue; }
+      let j = k + 1; while (j < lim && /[A-Za-z]/.test(src[j])) j++;
+      const w = src.slice(k + 1, j);
+      if (!w) { put(src.slice(k, k + 2)); k += 2; continue; }
+      if (w === 'label') { const g = grp(j, lim); if (!g) { k = j; continue; } label(src.slice(g.b, g.e)); k = g.end; continue; }
+      if (w === 'lnl') { const g = grp(j, lim); endLine(); startLine(true); any = true; if (g) { label(src.slice(g.b, g.e)); k = g.end; } else k = j; continue; }
+      if (w === 'nl') { endLine(); startLine(true); any = true; k = j; continue; }
+      if (w === 'nonl') { endLine(); startLine(false, true); k = j; continue; }
+      if (w === 'caption') {
+        // the caption (and a \label right after it) is the float's own: parsed from the source as a caption block
+        let q = j; if (src[q] === '*') q++; const op = _ipReadOptional(src, q, lim); if (op) q = op.end;
+        const g = grp(q, lim); if (!g) { k = j; continue; }
+        let end2 = g.end; const lb = /^\s*\\label\s*\{[^}]*\}/.exec(src.slice(end2, lim)); if (lb) end2 += lb[0].length;
+        endLine();
+        if (o.proc) {
+          // procedure / function: the caption is its name and signature, no algorithm number; \ref prints the name
+          // (2001.00204 "CyclePartition"; the next algorithm is still 3)
+          const capTex = src.slice(g.b, g.e), nm = capTex.replace(/\\label\s*\{[^}]*\}/g, '').split('(')[0].trim();
+          const fixedL = function (key) { return '\uE010F' + _ipDocxKey(key) + '\x1f' + nm + '\uE011'; };
+          startLine(false, true); ln.tex += kw(o.proc) + ' ' + capTex.replace(/\\label\s*\{([^}]*)\}/g, function (_m, key) { ln.marks.push(fixedL(key)); return ''; });
+          if (lb) ln.marks.push(fixedL(/\{([^}]*)\}/.exec(lb[0])[1]));
+          endLine(); k = end2; continue;
+        }
+        lines.push({ cap: [k, end2] }); cur = null; k = end2; continue;
+      }
+      if (INPUT[w]) {
+        const g = grp(j, lim); if (!g) { k = j; continue; }
+        endLine(); startLine(false, true); ln.tex += kw(INPUT[w] + ':') + ' '; walk(g.b, g.e); endLine(); k = g.end; continue;
+      }
+      if (w === 'tcp' || w === 'tcc') { k = comment(j, lim, !!ln); continue; }
+      if (w === 'KwTo' || w === 'KwFrom') { put(' ' + kw(w === 'KwTo' ? 'to' : 'from') + ' '); k = j; continue; }
+      if (w === 'Return' || w === 'KwRet') { put(kw('return') + ' '); k = j; continue; }
+      if (a.fn[w]) { put('\\textsc{' + a.fn[w] + '}'); k = j; const g = grp(k, lim); if (g) { put('('); walk(g.b, g.e); put(')'); k = g.end; } continue; }
+      if (a.kwd[w] !== undefined) { put(kw(a.kwd[w])); k = j; continue; }
+      if (a.plain[w] !== undefined) { put(a.plain[w]); k = j; continue; }
+      if (/^(Set|Dont|Print|Inc|Dec|Restore|Reset|Lines|Algo|Indent|NoCaption|TitleOf|ResetInOut)/.test(w) || /^(BlankLine|Indp|Indm|vspace|hspace|smallskip|medskip|bigskip|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|centering|raggedright|raggedleft|noindent|par|relax|setlength|linespread|selectfont|setstretch|fontsize)$/.test(w)) {
+        let q = j; if (src[q] === '*') q++;
+        if (!/^(BlankLine|Indp|Indm)$/.test(w)) for (;;) { const op = _ipReadOptional(src, ws(q, lim), lim); if (op) { q = op.end; continue; } const g = grp(q, lim); if (g) { q = g.end; continue; } break; }
+        k = q; continue;
+      }
+      const lOne = /^(l|le)([A-Za-z]+)$/.exec(w);
+      const oneBase = lOne && (BLOCK2[lOne[2]] || BLOCK1[lOne[2]] || lOne[2] === 'Repeat') ? lOne[2] : null;
+      if (oneBase && (lOne[1] === 'l' || oneBase === 'If')) {
+        // one-line form: "if c then s" on one line
+        const opened = ln && ln.tex.trim() === '' ? ln : null;
+        if (!opened) { endLine(); startLine(false); }
+        any = true;
+        let q = paren(j, lim); const cm = q[1]; q = q[0];
+        const kwd = BLOCK2[oneBase] ? BLOCK2[oneBase].split('|') : [BLOCK1[oneBase] || 'repeat', ''];
+        if (lOne[1] === 'le') {
+          const c = grp(q, lim), t = c && grp(c.end, lim), f = t && grp(t.end, lim);
+          if (!f) { k = q; continue; }
+          put(kw('if') + ' '); walk(c.b, c.e); put(' ' + kw('then') + ' '); walk(t.b, t.e); put(' ' + kw('else') + ' '); walk(f.b, f.e); q = f.end;
+        } else if (BLOCK2[oneBase]) {
+          const c = grp(q, lim), t = c && grp(c.end, lim); if (!t) { k = q; continue; }
+          put(kw(kwd[0]) + ' '); walk(c.b, c.e); put(' ' + kw(kwd[1]) + ' '); walk(t.b, t.e); q = t.end;
+        } else {
+          const t = grp(q, lim); if (!t) { k = q; continue; }
+          put(kw(kwd[0]) + ' '); walk(t.b, t.e); q = t.end;
+        }
+        if (cm) put(' \\textit{' + cm.replace(/^\s*\\tc[pc]\*?\s*(\[[^\]]*\])?\s*\{([\s\S]*)\}\s*$/, '// $2') + '}');
+        endLine(); k = q; continue;
+      }
+      const isRep = w === 'Repeat' || !!a.rep[w];
+      if (BLOCK2[w] || BLOCK1[w] || w === 'eIf' || isRep) {
+        any = true;
+        let q = paren(j, lim); const cm = q[1]; q = q[0];
+        let condG = null;
+        if (BLOCK2[w] || w === 'eIf' || isRep) { condG = grp(q, lim); if (!condG) { k = j; continue; } q = paren(condG.end, lim)[0]; }
+        const kwd = w === 'eIf' ? ['if', 'then'] : isRep ? [a.rep[w] ? a.rep[w].split('|')[0] : 'repeat', ''] : BLOCK2[w] ? BLOCK2[w].split('|') : [BLOCK1[w], ''];
+        // the head line (a line opened by \nl / \lnl is this line)
+        if (!(ln && ln.tex.trim().replace(/\uE010[FL][^\uE011]*\uE011/g, '') === '')) { endLine(); startLine(false); }
+        put(kw(kwd[0]));
+        if (condG && !isRep) { put(' '); walk(condG.b, condG.e); }
+        if (kwd[1]) put(' ' + kw(kwd[1]));
+        if (cm) put(' \\textit{' + cm.replace(/^\s*\\tc[pc]\*?\s*(\[[^\]]*\])?\s*\{([\s\S]*)\}\s*$/, '// $2') + '}');
+        endLine();
+        const body = grp(q, lim); if (!body) { k = q; continue; } q = body.end;
+        depth++; walk(body.b, body.e); endLine(); depth--;
+        if (w === 'eIf') {
+          startLine(false); ln.tex += kw('else'); endLine();
+          const g2 = grp(q, lim); if (g2) { depth++; walk(g2.b, g2.e); endLine(); depth--; q = g2.end; }
+        }
+        if (isRep) { startLine(false); put(kw(a.rep[w] ? a.rep[w].split('|')[1] || 'until' : 'until') + ' '); walk(condG.b, condG.e); endLine(); }
+        else if (!a.noend && !UFORM[w]) { startLine(false); ln.tex += kw('end'); endLine(); }
+        k = q; continue;
+      }
+      // any other command: its source goes into the line (user macros, \textit, \var …)
+      put(src.slice(k, j)); k = j;
+    }
+  }
+  walk(s, e);
+  if (!any) return false;
+  lines.forEach(function (x) {
+    if (x.cap) { _ipParseBlocks(ctx, out, x.cap[0], x.cap[1], { nesting: o.nesting, align: null, float: 'algorithm' }); return; }
+    const t = x.tex.replace(/\s+/g, ' ').trim();
+    if (!t && x.num === null && !(x.marks && x.marks.length)) return;
+    const b = _ipNewBuilder();
+    _ipParseInlineString(ctx, t, { mode: 'para', depth: 0, line: _ipLine(ctx, s) }, {}, b);
+    const runs = _ipFinishRuns(b.runs);
+    if (x.marks && x.marks.length) runs.push({ t: 'txt', s: x.marks.join('') });   // the line's labels, after its text
+    const lead = (x.num !== null ? x.num : '') + '\t' + '  '.repeat(x.depth);
+    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: lead }].concat(runs), docx: { algoLine: true } });
+  });
+  return true;
+}
+
+/**
+ * R222 docx mode: an `algorithmic` body (algorithmic / algpseudocode) as numbered pseudo-code lines instead of its source.
+ * Numbering from pdflatex runs (2026-11-05): every \State, block head (\If, \For, \While, \Repeat, \Loop, \Procedure,
+ * \Function), \ElsIf, \Else, \Until and End… line counts; \Statex, \Require, \Ensure take no number; the count starts
+ * again in each environment and runs with or without the [n] option (only the printed numbers depend on it); `noend`
+ * drops the End… lines. A \label names its line, or on an unnumbered line the last numbered one.
+ */
+const _IP_ALGX = {
+  // name → [kind, words]: line = numbered statement; head = numbered, indents what follows; mid = numbered, one level
+  // out (else); end = numbered, closes a level (dropped with noend); until = closes a level, numbered; free = no number
+  State: ['line', ''], Statex: ['free', ''], Require: ['free', 'Require:'], Ensure: ['free', 'Ensure:'],
+  Input: ['free', 'Input:'], Output: ['free', 'Output:'],
+  If: ['head', 'if|then'], ElsIf: ['mid', 'else if|then'], Else: ['mid', 'else'], EndIf: ['end', 'end if'],
+  For: ['head', 'for|do'], ForAll: ['head', 'for all|do'], EndFor: ['end', 'end for'],
+  While: ['head', 'while|do'], EndWhile: ['end', 'end while'], Repeat: ['head', 'repeat'], Until: ['until', 'until'],
+  Loop: ['head', 'loop'], EndLoop: ['end', 'end loop'], Procedure: ['proc', 'procedure'], EndProcedure: ['end', 'end procedure'],
+  Function: ['proc', 'function'], EndFunction: ['end', 'end function'],
+  STATE: ['line', ''], REQUIRE: ['free', 'Require:'], ENSURE: ['free', 'Ensure:'], IF: ['head', 'if|then'], ELSIF: ['mid', 'else if|then'],
+  ELSE: ['mid', 'else'], ENDIF: ['end', 'end if'], FOR: ['head', 'for|do'], FORALL: ['head', 'for all|do'], ENDFOR: ['end', 'end for'],
+  WHILE: ['head', 'while|do'], ENDWHILE: ['end', 'end while'], REPEAT: ['head', 'repeat'], UNTIL: ['until', 'until'],
+  LOOP: ['head', 'loop'], ENDLOOP: ['end', 'end loop'], RETURN: ['line', 'return'], PRINT: ['line', 'print']
+};
+const _IP_ALGX_WORDS = { Return: 'return', AND: 'and', OR: 'or', NOT: 'not', TRUE: 'true', FALSE: 'false', TO: 'to', XOR: 'xor', True: 'true', False: 'false', And: 'and', Or: 'or', Not: 'not' };
+function _ipDocxAlgorithmic(ctx, s, e, pushBlock) {
+  const src = ctx.src;
+  const noend = /\\usepackage\s*\[[^\]]*\bnoend\b[^\]]*\]\s*\{(algpseudocode|algorithmic|algcompatible)\}/.test(ctx.src.replace(/(^|[^\\])%[^\n]*/g, '$1'));
+  const o1 = _ipReadOptional(src, s, e); if (o1) s = o1.end;
+  // [n]: every n-th line shows its number (no option: none shown); labels always get the line's number (review)
+  const every = o1 ? (parseInt(o1.body, 10) || 0) : 0;
+  const lines = [];
+  let line = 0, cur = null, ln = null, depth = 0;
+  const kw = function (w) { return '\\textbf{' + w + '}'; };
+  const open = function (numbered, d) {
+    let num = null; if (numbered) { line++; num = String(line); cur = num; }
+    ln = { num: num, show: num !== null && every > 0 && line % every === 0, depth: Math.max(0, d), tex: '', marks: [] }; lines.push(ln);
+  };
+  const put = function (t) { if (!ln) open(false, depth); ln.tex += t; };
+  const grp = function (k) { const g = _ipReadGroup(src, k, e) || _ipReadGroup(src, k + (src[k] === '\n' ? 1 : 0), e); return g; };
+  let k = s;
+  while (k < e) {
+    const ch = src[k];
+    if (ch === '%') { const n = src.indexOf('\n', k); k = n < 0 || n > e ? e : n + 1; continue; }
+    if (ch !== '\\') { if (ln || !/\s/.test(ch)) put(/\s/.test(ch) ? ' ' : ch); k++; continue; }
+    let j = k + 1; while (j < e && /[A-Za-z]/.test(src[j])) j++;
+    const w = src.slice(k + 1, j);
+    const d = _IP_ALGX[w];
+    if (!w) { put(src.slice(k, k + 2)); k += 2; continue; }
+    if (w === 'label') {
+      const g = _ipReadGroup(src, j, e); if (!g) { k = j; continue; }
+      const key = _ipDocxKey(g.body), num = ln && ln.num !== null ? ln.num : cur;
+      if (!ln) open(false, depth);
+      ln.marks.push(num !== null ? '\uE010F' + key + '\x1f' + num + '\uE011' : '\uE010L' + key + '\uE011');   // beside the LaTeX, not in it
+      k = g.end; continue;
+    }
+    if (d) {
+      const kind = d[0], words = d[1].split('|');
+      if (kind === 'end' && noend) { depth = Math.max(0, depth - 1); ln = null; k = j; continue; }
+      if (kind === 'line' || kind === 'free') { open(kind === 'line', depth); if (words[0]) ln.tex += kw(words[0]) + ' '; k = j; continue; }
+      if (kind === 'head' || kind === 'mid' || kind === 'proc' || kind === 'until' || kind === 'end') {
+        if (kind === 'mid' || kind === 'end' || kind === 'until') depth = Math.max(0, depth - 1);   // a stray End… cannot go below 0 (review)
+        open(true, depth);
+        let q = j;
+        if (kind === 'proc') {
+          const n1 = _ipReadGroup(src, q, e), a1 = n1 && _ipReadGroup(src, n1.end, e);
+          ln.tex += kw(words[0]) + ' \\textsc{' + (n1 ? n1.body : '') + '}(' + (a1 ? a1.body : '') + ')';
+          q = a1 ? a1.end : n1 ? n1.end : q;
+        } else {
+          ln.tex += kw(words[0]);
+          const takesArg = kind === 'until' || (kind === 'head' && words.length > 1) || (kind === 'mid' && words.length > 1);
+          if (takesArg) { const g = _ipReadGroup(src, q, e); if (g) { ln.tex += ' ' + g.body; q = g.end; } if (words[1]) ln.tex += ' ' + kw(words[1]); }
+        }
+        if (kind === 'head' || kind === 'mid' || kind === 'proc') depth++;
+        k = q; continue;
+      }
+    }
+    if (w === 'Comment' || w === 'COMMENT') { const g = _ipReadGroup(src, j, e); if (g) { put(' \\textit{\u25B7 ' + g.body + '}'); k = g.end; } else k = j; continue; }
+    if (w === 'Call') { const g = _ipReadGroup(src, j, e), a = g && _ipReadGroup(src, g.end, e); if (a) { put('\\textsc{' + g.body + '}(' + a.body + ')'); k = a.end; } else k = j; continue; }
+    if (_IP_ALGX_WORDS[w]) { put(kw(_IP_ALGX_WORDS[w])); k = j; continue; }
+    if (/^(alg[a-z]*|algrenewcommand|algnewcommand|algdef|algblock|algblockdefx|algtext|setlength|small|footnotesize|scriptsize|normalsize|vspace|hspace|centering)$/.test(w)) {
+      let q = j; for (let x = 0; x < 6; x++) { const op = _ipReadOptional(src, q, e); if (op) { q = op.end; continue; } const g = _ipReadGroup(src, q, e); if (g) { q = g.end; continue; } break; }
+      k = q; continue;
+    }
+    put(src.slice(k, j)); k = j;
+  }
+  lines.forEach(function (x) {
+    const t = x.tex.replace(/\s+/g, ' ').trim();
+    if (!t && x.num === null && !x.marks.length) return;
+    const b = _ipNewBuilder();
+    _ipParseInlineString(ctx, t, { mode: 'para', depth: 0, line: _ipLine(ctx, s) }, {}, b);
+    const runs = _ipFinishRuns(b.runs);
+    if (x.marks.length) runs.push({ t: 'txt', s: x.marks.join('') });
+    pushBlock({ t: 'para', align: null, runs: [{ t: 'txt', s: (x.show ? x.num : '') + '\t' + '\u2003\u2003'.repeat(x.depth) }].concat(runs), docx: { algoLine: true } });
+  });
+}
+
+/**
+ * R222 docx mode: `\iffalse … \fi` in the body prints nothing (1901.00066: two figures inside nested \iffalse blocks put
+ * every later figure two ahead). The region is blanked in place — same length, newlines kept, so offsets and line
+ * numbers stay. Nesting counts TeX's \if… primitives and the source's own \newif conditionals.
+ */
+function _ipDocxBlankIffalse(ctx, s, e) {
+  const src = ctx.src;
+  if (src.slice(s, e).indexOf('\\iffalse') < 0) return;
+  const PRIM = /^(if|ifx|ifnum|ifdim|ifodd|ifvmode|ifhmode|ifmmode|ifinner|ifvoid|ifhbox|ifvbox|ifeof|iftrue|iffalse|ifcase|ifcat|ifdefined|ifcsname|iffontchar)$/;
+  const own = {}; const nf = /\\newif\s*\\(if[A-Za-z]+)/g; let m; while ((m = nf.exec(src))) own[m[1]] = 1;
+  const isIf = function (w) { return PRIM.test(w) || own[w]; };
+  let out = null, k = s;
+  while (k < e) {
+    const at = src.indexOf('\\iffalse', k);
+    if (at < 0 || at >= e) break;
+    const ls = src.lastIndexOf('\n', at) + 1;
+    if (/(^|[^\\])%/.test(src.slice(ls, at))) { k = at + 8; continue; }      // inside a comment
+    let depth = 1, q = at + 8, stop = -1, fiAt = -1, elseEnd = -1;
+    while (q < e) {
+      const c = src[q];
+      if (c === '%') { const n = src.indexOf('\n', q); q = n < 0 ? e : n; continue; }
+      if (c === '\\') {
+        let j = q + 1; while (j < e && /[A-Za-z]/.test(src[j])) j++;
+        const w = src.slice(q + 1, j);
+        if (w === 'fi') { if (--depth === 0) { stop = j; fiAt = q; break; } }
+        else if (w === 'else' && depth === 1 && elseEnd < 0) elseEnd = j;   // review: \iffalse … \else SHOWN \fi
+        else if (isIf(w)) depth++;
+        q = j > q + 1 ? j : q + 2; continue;
+      }
+      q++;
+    }
+    if (stop < 0) break;                                   // unbalanced: leave the source as it is
+    out = out || src.split('');
+    const blank = function (a, b) { for (let x = a; x < b; x++) if (out[x] !== '\n') out[x] = ' '; };
+    if (elseEnd >= 0) { blank(at, elseEnd); blank(fiAt, stop); } else blank(at, stop);
+    k = stop;
+  }
+  if (out) ctx.src = out.join('');
+}
+
+/** R222 docx mode: a key that is one macro (\def\ffile{f-exp} … \label{\ffile}, 2101.00126) is that macro's text at this point. */
+function _ipDocxKeyMacro(ctx, s) {
+  const m = /^\s*\\([A-Za-z]+)\s*$/.exec(s);
+  return m && _ipHas(ctx.macros.zero, m[1]) && !/\\/.test(ctx.macros.zero[m[1]]) ? ctx.macros.zero[m[1]] : s;
+}
+/** R222 docx mode: a label / ref key as TeX reads it — spaces and newlines collapse to one space, a space next to a brace
+ * stays (2201.00104 `\label{cor:  AA 86}` is "cor: AA 86", 2110.05172 `\label{ joint-decoder objectives }` keeps both). */
+function _ipDocxKey(s) { return String(s).replace(/\s+/g, ' '); }
+/** R210 docx mode: front-matter commands — value = the line's label ('' = prints nothing in the body). */
+const _IP_DOCX_FRONT_CMDS = { address: '', curraddr: '', email: '', urladdr: '', markboth: '', markright: '', dedicatory: '', translator: '', preprint: '' /* R260: revtex report number (top right) */,
+  affiliation: '*', affil: '*', institute: '*', altaffiliation: '*', homepage: '', pacs: 'PACS', keywords: 'Keywords', subjclass: 'Mathematics Subject Classification' };
+/** R260l docx mode: thesis-class title-page fields (\advisor{…} in yalephd / harvard / mitthesis …) — label of the line
+ * under the authors. \degreemonth / \degreeyear ('') are one date line ("May 2017") when there is no \date. */
+const _IP_DOCX_THESIS_META = { advisor: 'Advisor', supervisor: 'Supervisor', degree: 'Degree', department: 'Department',
+  university: 'University', school: 'School', field: 'Field', program: 'Program', degreemonth: '', degreeyear: '',
+  // R260l F5 (user 11-27): mitthesis — no label, where the class prints them: previous degrees under the author,
+  // the thesis date under the department (the class's Author signature block); \\ breaks kept
+  prevdegrees: '-', thesisdate: '-',
+  chairman: '-' };   // R260l F5b: mitthesis \chairman{name}{title} — "name, title" like the supervisor lines, no label
+/** R260l: a thesis field — not after \maketitle (the class has \let it \relax), not a name the author defined
+ * (gensymb's \degree is a symbol: only `\degree{…}` with text is the field). */
+function _ipDocxThesisMeta(ctx, w, k, end) {
+  if (!_ipHas(_IP_DOCX_THESIS_META, w) || ctx.madeTitle || _ipHas(ctx.macros.zero, w) || _ipHas(ctx.macros.args, w)) return false;
+  const o = _ipReadOptional(ctx.src, k, end), g = _ipReadGroup(ctx.src, o ? o.end : k, end);
+  return !!g && !!g.body.trim();
+}
+/** R260l: a printed name LaTeX keeps in a macro (\listfigurename …) — the author's \renewcommand, else LaTeX's default. */
+function _ipDocxNameMacro(ctx, name, dflt) {
+  const m = _ipHas(ctx.macros.zero, name) ? String(ctx.macros.zero[name]) : '';
+  const s = m.replace(/\\[A-Za-z@]+\*?\s*/g, '').replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
+  return s || dflt;
+}
+/** R260l: a length as the epigraph package reads it — 0.42\textwidth → { f: 0.42 }, 8cm → { tw: 4535 } (twips), else null. */
+function _ipDocxLength(s) {
+  const m = /^\s*([+-]?(?:\d+\.?\d*|\.\d+)?)\s*(?:\\(textwidth|linewidth|columnwidth|hsize)|(pt|bp|in|cm|mm|pc|em|ex))\s*$/.exec(String(s));
+  if (!m) return null;
+  const v = m[1] === '' || m[1] === '+' ? 1 : parseFloat(m[1]);
+  if (isNaN(v)) return null;
+  if (m[2]) return { f: v };
+  const tw = { pt: 20, bp: 20.075, in: 1440, cm: 566.93, mm: 56.693, pc: 240, em: 220, ex: 100 }[m[3]];
+  return { tw: Math.round(v * tw) };
+}
+/**
+ * R260l docx mode: \setlength / \addtolength / \settowidth with the length written without braces (`\setlength\epigraphwidth{0.42\textwidth}`,
+ * 1801.00835: the reader skipped one group and printed "\epigraphwidth{0.42\textwidth}") — the whole assignment, no output.
+ * \setlength of the epigraph width / rule is kept for the next \epigraph. Returns the index after it, or -1.
+ */
+function _ipDocxLengthCmd(ctx, w, src, k, end) {
+  if (!/^(setlength|addtolength|settowidth|settoheight|settodepth)$/.test(w)) return -1;
+  const m = /^\s*(?:\{\s*\\([A-Za-z@]+)\s*\}|\\([A-Za-z@]+))/.exec(src.slice(k, Math.min(end, k + 80)));
+  if (!m) return -1;
+  const name = m[1] || m[2];
+  const g = _ipReadGroup(src, k + m[0].length, end);
+  if (!g) return -1;
+  if (w === 'setlength' && (name === 'epigraphwidth' || name === 'epigraphrule')) {
+    const ep = ctx.docx.epi || (ctx.docx.epi = { w: { f: 0.4 }, rule: 0.4 });
+    const v = _ipDocxLength(g.body);
+    if (v && name === 'epigraphwidth') ep.w = v;
+    else if (v && name === 'epigraphrule') ep.rule = v.tw !== undefined ? v.tw / 20 : 0.4;
+  }
+  return g.end;
+}
+/**
+ * R260q docx mode: a line-spacing command at k (after the command word w) → { v, kind, end } or null. v = 'double' |
+ * 'onehalf' | 'single' (setspace's commands: the stretch depends on the class's font size) or a number (the stretch);
+ * kind 'setspace' (footnotes, floats, the title stay single) or 'raw' (\linespread / \baselinestretch: everything).
+ */
+function _ipDocxSpacingCmd(src, w, k, end) {
+  if (w === 'doublespacing' || w === 'onehalfspacing' || w === 'singlespacing') return { v: w.replace(/spacing$/, ''), kind: 'setspace', end: k };
+  if (w !== 'setstretch' && w !== 'linespread' && w !== 'renewcommand' && w !== 'def') return null;
+  const s = src.slice(k, Math.min(end, k + 80));
+  let m;
+  if (w === 'setstretch' || w === 'linespread') {
+    m = /^\s*\{\s*(\d*\.?\d+)\s*\}/.exec(s);
+    if (!m) return null;
+    let e = k + m[0].length;
+    if (w === 'linespread') { const sf = /^\s*\\selectfont(?![A-Za-z])/.exec(src.slice(e, e + 20)); if (sf) e += sf[0].length; }
+    return { v: parseFloat(m[1]), kind: w === 'setstretch' ? 'setspace' : 'raw', end: e };
+  }
+  m = /^\s*(?:\{\s*\\baselinestretch\s*\}|\\baselinestretch)\s*\{\s*(\d*\.?\d+)\s*\}/.exec(s);
+  return m ? { v: parseFloat(m[1]), kind: 'raw', end: k + m[0].length } : null;
+}
+/** R260q: setspace's environments → the value of _ipDocxSpacingCmd (spacing: its {stretch} argument). */
+const _IP_DOCX_SPACING_ENVS = { doublespace: 'double', onehalfspace: 'onehalf', singlespace: 'single', 'singlespace*': 'single', spacing: 'arg' };
+/** R260l docx mode: etoolbox / xpatch patches of a command — definitions, they print nothing. Value = groups after the command. */
+const _IP_DOCX_PATCH_CMDS = { appto: 1, gappto: 1, eappto: 1, xappto: 1, preto: 1, gpreto: 1, epreto: 1, xpreto: 1,
+  apptocmd: 3, pretocmd: 3, patchcmd: 4, xapptocmd: 3, xpretocmd: 3, xpatchcmd: 4 };
+/** R260l: the end of `\appto\listoffigures{…}` / `\patchcmd{\x}{a}{b}{}{}` from k (after the command word), or -1. */
+function _ipDocxPatchEnd(ctx, w, src, k, end) {
+  if (!_ipHas(_IP_DOCX_PATCH_CMDS, w)) return -1;
+  const m = /^\s*(?:\{\s*\\[A-Za-z@]+\s*\}|\\[A-Za-z@]+)/.exec(src.slice(k, Math.min(end, k + 80)));
+  if (!m) return -1;
+  let q = k + m[0].length;
+  for (let n = 0; n < _IP_DOCX_PATCH_CMDS[w]; n++) {
+    const s = /^\s*(?:%[^\n]*\n\s*)*/.exec(src.slice(q, q + 400)); q += s ? s[0].length : 0;
+    const g = _ipReadGroup(src, q, end); if (!g) return n ? q : -1; q = g.end;
+  }
+  return q;
+}
+/** R210 docx mode: environments kept as source (pictures, code-like bodies); every other unknown environment is read as content. */
+const _IP_DOCX_OPAQUE_ENVS = { tikzpicture: 1, pgfpicture: 1, picture: 1, pspicture: 1, axis: 1, semilogyaxis: 1, loglogaxis: 1, forest: 1, xy: 1, xymatrix: 1,
+  tikzcd: 1, circuitikz: 1, feynman: 1, feynmandiagram: 1, algorithmic: 1, algorithmicx: 1, CCSXML: 1, filecontents: 1, verbatimtab: 1, minted: 1, Verbatim: 1, lstlisting: 1,
+  BVerbatim: 1, LVerbatim: 1 };   // R260h: fancyvrb's boxed / list forms are verbatim too (BVerbatim was read as text, its % as comments)
+/** R237 docx mode: definition commands (a conditional holding one is not dropped whole: the definition must run). */
+const _IP_DOCX_DEF_RE = /\\(?:def|gdef|edef|xdef|let|newcommand|renewcommand|providecommand|DeclareRobustCommand|newenvironment|newtheorem)(?![A-Za-z])/;
+/** R237 docx mode: citation commands of revtex / natbib-like packages → the command whose form they print. */
+const _IP_DOCX_CITE_ALIAS = Object.assign(Object.create(null), { onlinecite: 'citenum', newcite: 'citet', citeyearpar: 'citeyearpar',
+  citealtp: 'citealp', Citealt: 'citealt', Citealp: 'citealp', Citep: 'citep', Cite: 'Cite', citeA: 'citet', shortcite: 'shortcite' /* R242: the core decides (named style: [year]; else \cite) */, citeNP: 'citealp',
+  citenum: 'citenum' /* R244 S5: natbib's bare number (2209.00476, 1609.00077) was printed as text */,
+  // R260 D-5: biblatex — capitalised forms, \smartcite (= \autocite), \supercite, \footcite / \footcitetext, \fullcite
+  Textcite: 'textcite', Autocite: 'autocite', Parencite: 'parencite', smartcite: 'autocite', Smartcite: 'autocite', supercite: 'supercite',
+  Footcite: 'footcite', footcitetext: 'footcite', fullcite: 'cite' });
+/**
+ * R237 docx mode: class commands inside an author / keyword block → how their argument prints: text after a separator
+ * (', '), a superscript mark, nothing, or a labelled line. JMLR \name \addr, ACM \institution \country …, elsarticle \ead
+ * \corref, imsart \fnms \snm \kwd, IEEEtran \IEEEauthorblockN / A, llncs \inst, \subjclass / \keywords met in running text.
+ */
+const _IP_DOCX_AUTHOR_CMDS = Object.assign(Object.create(null), {
+  name: { args: 0, out: '' }, addr: { args: 0, out: ', ' }, AND: { args: 0, out: ', ' }, And: { args: 0, out: ', ' },
+  affiliation: { args: 1, pre: ', ' }, institution: { args: 1, pre: ', ' }, department: { args: 1, pre: ', ' }, country: { args: 1, pre: ', ' },
+  city: { args: 1, pre: ', ' }, state: { args: 1, pre: ', ' }, postcode: { args: 1, pre: ' ' }, streetaddress: { args: 1, pre: ', ' },
+  affil: { args: 1, pre: ', ' }, address: { args: 1, pre: ', ' }, institute: { args: 1, pre: ', ' }, orcid: { args: 1, drop: true },
+  ead: { args: 1, pre: ', ' }, email: { args: 1, pre: ', ' }, emails: { args: 1, pre: ', ' }, affiliations: { args: 1, pre: ', ' },
+  fnms: { args: 1, pre: '' }, snm: { args: 1, pre: '' }, surname: { args: 1, pre: '' } /* R260: revtex */, authorcr: { args: 0, out: ', ' } /* R260: authblk / KOMA line break */, corref: { args: 1, drop: true }, tnoteref: { args: 1, drop: true },
+  fnref: { args: 1, drop: true }, thanksref: { args: 1, drop: true }, thanksmark: { args: 1, drop: true }, runauthor: { args: 1, drop: true },
+  runtitle: { args: 1, drop: true }, inst: { args: 1, sup: true }, IEEEauthorblockN: { args: 1, pre: '' }, IEEEauthorblockA: { args: 1, pre: ', ', lines: true },
+  icmlauthor: { args: 2, pre: '' }, kwd: { args: 1, kwd: true }, subjclass: { args: 1, label: 'Mathematics Subject Classification: ' },
+  keywords: { args: 1, label: 'Keywords: ' }, MSC: { args: 0, out: 'MSC ' }, IEEEmembership: { args: 1, pre: ', ' }, copyrightyear: { args: 1, drop: true },
+  copyrightclause: { args: 1, drop: true }, settopmatter: { args: 1, drop: true }, ccsdesc: { args: 1, label: 'CCS Concepts: ' }, conference: { args: 1, drop: true } });
+/** R237 docx mode: picture environments met inline (cell, box, argument) → the visible marker that replaces them. */
+const _IP_DOCX_PICTURE_ENVS = { tikzpicture: '[TikZ picture]', pgfpicture: '[TikZ picture]', circuitikz: '[TikZ picture]', axis: '[TikZ picture]',
+  semilogyaxis: '[TikZ picture]', loglogaxis: '[TikZ picture]', forest: '[TikZ picture]', feynman: '[TikZ picture]', feynmandiagram: '[TikZ picture]',
+  picture: '[picture]', pspicture: '[picture]' };
+/** R260n docx mode: drawing environments met as blocks → a placeholder box (the image placeholder's), text below. */
+const _IP_DOCX_DRAWING_ENVS = { tikzpicture: 1, pgfpicture: 1, circuitikz: 1, axis: 1, semilogyaxis: 1, semilogxaxis: 1, loglogaxis: 1, polaraxis: 1,
+  groupplot: 1, forest: 1, feynman: 1, feynmandiagram: 1, picture: 1, pspicture: 1, xy: 1, xymatrix: 1, dependency: 1, asy: 1 };
+/** R260n: the drawing placeholder's text ({env} = the environment), user's words 11-27 (as "[Image: x — insert here]"). */
+const IMPORT_DRAWING_PLACEHOLDER = '[Drawing: {env} — insert image here]';
+/** R237 docx mode: wrapper environments met inline whose content is text → number of arguments after \begin{…}. */
+const _IP_DOCX_INLINE_WRAP_ENVS = { CJK: 2, 'CJK*': 2, sideways: 0, turn: 1, rotate: 1, landscape: 0, adjustbox: 1, scope: 0, spacing: 1,
+  singlespace: 0, onehalfspace: 0, doublespace: 0, small: 0, footnotesize: 0, scriptsize: 0, tiny: 0, large: 0, Large: 0, normalsize: 0 };
+/** R209 docx mode: body counter commands kept as docxmark blocks (value = number of `{}` arguments). */
+const _IP_DOCX_COUNTER_CMDS = { setcounter: 2, addtocounter: 2, numberwithin: 2, counterwithin: 2, frontmatter: 0, mainmatter: 0, backmatter: 0 };
+
+/**
+ * R260p docx mode: a paper macro in the \includegraphics file name, as defined where the figure is (2101.00126:
+ * `\def\ffile{f-exp}` before each figure, `\includegraphics{\ffile}` — the box said "ffile" and the file was not looked up).
+ * Argument-less macros only; an unknown one stays as written.
+ */
+function _ipDocxGraphicsFile(ctx, file) {
+  if (file.indexOf('\\') < 0) return file;
+  let s = file;
+  for (let n = 0; n < 8; n++) {
+    const t = s.replace(/\\([A-Za-z@]+)\s*/g, function (m, w) { const d = ctx.macros.zero[w]; return typeof d === 'string' && d.indexOf('\\' + w) < 0 ? d : m; });
+    if (t === s) break;
+    s = t;
+  }
+  return s.trim();
+}
+
+/**
+ * R260 D-2 docx mode: \affil[m]{…} (authblk), \affiliation[m]{…} (elsarticle, revtex, acmart) and \ead[url]{…} met after an
+ * \author and before the title is made → ctx.front. Returns the index after the command, or -1 (not one / not collected).
+ */
+function _ipDocxFrontCollect(ctx, w, src, k, end) {
+  if (w !== 'affil' && w !== 'affiliation' && w !== 'ead' && !(w === 'address' && ctx.front && ctx.front.els)) return -1;
+  if (!ctx.front || ctx.madeTitle || src !== ctx.src || !ctx.front.authors.length) return -1;
+  const o = _ipReadOptional(src, k, end);
+  const g = _ipReadGroup(src, o ? o.end : k, end); if (!g) return -1;
+  if (w === 'ead') ctx.front.emails.push({ url: !!(o && /url/i.test(o.body)), runs: _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 }), author: ctx.front.authors.length - 1 });
+  else ctx.front.affils.push({ mark: o ? o.body.trim() : '', runs: _ipDocxAffilRuns(ctx, g), after: ctx.front.authors.length });
+  return g.end;
+}
+/** R260 D-2: an affiliation's text; elsarticle's key=value form (organization={…}, city={…}, country={…}) → its values, in order. */
+function _ipDocxAffilRuns(ctx, g) {
+  const src = ctx.src;
+  if (!/^\s*[A-Za-z]+\s*=/.test(g.body)) return _ipParseInline(ctx, g.bodyStart, g.bodyEnd, { mode: 'heading', depth: 0 });
+  const out = [];
+  const piece = function (a, z) {
+    const eq = src.indexOf('=', a); if (eq < 0 || eq >= z) return;
+    let vs = eq + 1, ve = z;
+    while (vs < ve && /\s/.test(src[vs])) vs++;
+    while (ve > vs && /\s/.test(src[ve - 1])) ve--;
+    if (src[vs] === '{' && _ipGroupEnd(src, vs, ve) === ve) { vs++; ve--; }
+    const runs = _ipParseInline(ctx, vs, ve, { mode: 'heading', depth: 0 });
+    if (_ipRunsEmpty(runs)) return;
+    if (out.length) out.push({ t: 'txt', s: ', ' });
+    Array.prototype.push.apply(out, runs);
+  };
+  let d = 0, s = g.bodyStart;
+  for (let j = g.bodyStart; j < g.bodyEnd; j++) {
+    const c = src[j];
+    if (c === '\\') { j++; continue; }
+    if (c === '{') d++; else if (c === '}') d--;
+    else if (c === ',' && d === 0) { piece(s, j); s = j + 1; }
+  }
+  piece(s, g.bodyEnd);
+  return out;
+}
+/**
+ * R260 D-2: the title block's lines from ctx.front → [authors line, affiliation lines…, e-mail line] (runs each), or null
+ * when there is one \author and nothing collected (the old single SUBTITLE line). Marks: the authors' and affiliations'
+ * own (authblk [1,2], elsarticle [a]) when the affiliations have them; else (revtex / acmart) an affiliation belongs to
+ * the authors since the previous one, numbered when there are two or more.
+ */
+function _ipDocxFrontLines(ctx) {
+  const F = ctx.front, A = F.authors;
+  if (!A.length || (A.length === 1 && !F.affils.length && !F.emails.length)) return null;
+  const sup = function (s) { return { t: 'txt', s: s, sup: true }; };
+  const marks = A.map(function () { return []; });
+  let affLines = [];
+  if (F.affils.some(function (f) { return f.mark; })) {
+    A.forEach(function (a, k) { if (a.mark) marks[k].push(a.mark); });
+    affLines = F.affils.map(function (f) { return (f.mark ? [sup(f.mark)] : []).concat(f.runs); });
+  } else {
+    const uniq = [], idx = [];
+    F.affils.forEach(function (f) { const key = JSON.stringify(f.runs); let n = uniq.indexOf(key); if (n < 0) { n = uniq.push(key) - 1; affLines.push(f.runs); } idx.push(n); });
+    let start = 0, cur = -1;
+    F.affils.forEach(function (f, j) {
+      if (f.after !== cur) { if (cur >= 0) start = cur; cur = f.after; }
+      for (let k = start; k < Math.min(f.after, A.length); k++) if (marks[k].indexOf(String(idx[j] + 1)) < 0) marks[k].push(String(idx[j] + 1));
+    });
+    // no numbers of ours when the source typed its own marks ($^{1}$ after the names / before the affiliations, 1506.00336)
+    const typed = function (runs) { return runs.some(function (r) { return r.t === 'eqimg' || r.sup; }); };
+    if (uniq.length < 2 || A.some(function (a) { return typed(a.runs); }) || F.affils.some(function (f) { return f.runs[0] && typed([f.runs[0]]); })) marks.forEach(function (m) { m.length = 0; });
+    else affLines = affLines.map(function (r, n) { return [sup(String(n + 1))].concat(r); });
+  }
+  const line = [];
+  A.forEach(function (a, k) {
+    if (k) line.push({ t: 'txt', s: k < A.length - 1 ? ', ' : A.length > 2 ? ', and ' : ' and ' });
+    // the affiliation marks go right after the name, before a \thanks / \corref footnote mark at its end
+    const runs = a.runs.slice(), last = runs[runs.length - 1];
+    // (a footnote marker, or a superscript mark of its own such as \footnotemark: authblk's \samethanks)
+    const fm = marks[k].length && last && last.t === 'txt' ? (last.sup ? { index: 0, 1: last.s } : /((?:D\d+\s*)+)$/.exec(last.s)) : null;
+    if (fm && last.sup) runs.pop();
+    else if (fm) runs[runs.length - 1] = Object.assign({}, last, { s: last.s.slice(0, fm.index).replace(/\s+$/, '') });
+    Array.prototype.push.apply(line, runs);
+    if (marks[k].length) line.push(sup(marks[k].join(',') + (fm ? ',' : '')));
+    if (fm) line.push(Object.assign({}, last, { s: fm[1].trim() }));
+  });
+  const plain = function (runs) { return runs.map(function (r) { return r.t === 'txt' ? r.s : ''; }).join('').replace(/[^]*/g, '').replace(/\s+/g, ' ').trim(); };
+  const mail = [];
+  [false, true].forEach(function (url) {
+    const es = F.emails.filter(function (e) { return e.url === url; }); if (!es.length) return;
+    const r = [{ t: 'txt', s: url ? 'URL: ' : 'Email: ' }];
+    es.forEach(function (e, n) {
+      if (n) r.push({ t: 'txt', s: ', ' });
+      Array.prototype.push.apply(r, e.runs);
+      const who = A.length > 1 && A[e.author] ? plain(A[e.author].runs) : '';
+      if (who) r.push({ t: 'txt', s: ' (' + who + ')' });
+    });
+    mail.push(r);
+  });
+  return [line].concat(affLines, mail);
+}
+
+/**
+ * R260 D-3 docx mode: longtable. The body is split at \endfirsthead / \endhead / \endfoot / \endlastfoot (top level) into
+ * sections; the table is written as header (the first head, else the head — once, marked to repeat on every page in Word),
+ * body, foot (the last foot, else the foot — once, at the end). A \caption row becomes the table's numbered caption above
+ * it (its \label names that caption); a repeated caption in the other head is dropped. Each part is parsed by
+ * _ipParseTabular on a copy of the source where everything but the column spec and that part is blanked (offsets and
+ * lines kept), then the rows and rules are joined.
+ */
+function _ipDocxLongtable(ctx, bodyStart, bodyEnd, line, pushBlock) {
+  const src = ctx.src;
+  // the column spec: [pos]{spec}
+  let s0 = bodyStart; const op = _ipReadOptional(src, s0, bodyEnd); if (op) s0 = op.end;
+  { let q = s0; while (q < bodyEnd && /\s/.test(src[q])) q++; const g = _ipReadGroup(src, q, bodyEnd); if (g) s0 = g.end; }
+  // top-level positions: markers and row ends
+  const marks = [], rowEnds = [];
+  for (let j = s0, d = 0; j < bodyEnd; j++) {
+    const c = src[j];
+    if (c === '%') { while (j < bodyEnd && src[j] !== '\n') j++; continue; }
+    if (c === '{') { d++; continue; }
+    if (c === '}') { d--; continue; }
+    if (c !== '\\') continue;
+    if (d === 0 && src[j + 1] === '\\') { rowEnds.push(j + 2); j++; continue; }
+    const m = d === 0 ? /^\\(endfirsthead|endhead|endfoot|endlastfoot)(?![A-Za-z])/.exec(src.slice(j, j + 14)) : null;
+    if (m) { marks.push({ kind: m[1].slice(3), at: j, end: j + m[0].length }); j += m[0].length - 1; continue; }
+    j++;
+  }
+  const sec = {}; let from = s0;
+  marks.forEach(function (m) { if (!sec[m.kind]) sec[m.kind] = { start: from, end: m.at }; from = m.end; });
+  sec.body = { start: from, end: bodyEnd };
+  const head = sec.firsthead || sec.head || null, foot = sec.lastfoot || sec.foot || null;
+  // the caption row of a section → { capStart, capEnd (the \caption command), rowStart, rowEnd, star }
+  const capRow = function (S) {
+    if (!S) return null;
+    const re = /\\caption(\*?)\s*(?:\[[^\]]*\]\s*)?(?=\{)/g; re.lastIndex = S.start; let m;
+    while ((m = re.exec(src)) && m.index < S.end) {
+      const g = _ipReadGroup(src, re.lastIndex, S.end); if (!g) continue;
+      let rs = S.start; rowEnds.forEach(function (e) { if (e <= m.index && e > rs) rs = e; });
+      let re2 = S.end; for (let k = 0; k < rowEnds.length; k++) if (rowEnds[k] > g.end && rowEnds[k] <= S.end) { re2 = rowEnds[k]; break; }
+      return { star: m[1] === '*', capStart: m.index, g: g, rowStart: rs, rowEnd: re2 };
+    }
+    return null;
+  };
+  // the caption: in the head that is written (or, without heads, the body's first row); the other head's is dropped
+  const capS = head || sec.body, cap = capRow(capS);
+  const keep = function (part, extraBlank) {        // a copy of the source: spec + part, the rest blanked
+    const blank = function (a, b) { return src.slice(a, b).replace(/[^\n]/g, ' '); };
+    const cuts = [[s0, part.start], [part.end, bodyEnd]].concat(extraBlank || []).filter(function (x) { return x[1] > x[0]; }).sort(function (a, b) { return a[0] - b[0]; });
+    let out = src.slice(0, s0), at = s0;
+    cuts.forEach(function (c) { const a = Math.max(c[0], at); if (c[1] <= a) return; out += src.slice(at, a) + blank(a, c[1]); at = c[1]; });
+    return out + src.slice(at);
+  };
+  const capBlank = cap && cap.rowEnd > cap.rowStart ? [[cap.rowStart, cap.rowEnd]] : [];
+  const parse = function (part) {
+    if (!part) return null;
+    const saved = ctx.src;
+    ctx.src = keep(part, part === capS ? capBlank : []);
+    try { return _ipParseTabular(ctx, 'longtable', bodyStart, bodyEnd, line); } finally { ctx.src = saved; }
+  };
+  // the caption first (Table n, its label after it), then the table
+  if (cap) {
+    const runs = _ipParseInline(ctx, cap.g.bodyStart, cap.g.bodyEnd, { mode: 'para', depth: 0 });
+    const lr = /\\label\s*\{[^}]*\}/g; lr.lastIndex = cap.rowStart; let lm;
+    while ((lm = lr.exec(src)) && lm.index < cap.rowEnd) Array.prototype.push.apply(runs, _ipParseInline(ctx, lm.index, lm.index + lm[0].length, { mode: 'para', depth: 0 }));
+    pushBlock(cap.star ? { t: 'para', align: 'center', runs: runs } : { t: 'para', align: 'center', runs: runs, docx: { cap: 'table' } });
+  }
+  const n0 = ctx.stats.tables;
+  const parts = [parse(head), parse(sec.body), parse(foot)];
+  ctx.stats.tables = n0 + 1;
+  const t = parts[1];
+  t.n = n0 + 1;
+  const rows = [], rules = [];
+  let carry = [], hdr = 0;
+  parts.forEach(function (p, k) {
+    if (!p) return;
+    p.rows.forEach(function (r, i) { rows.push(r); rules.push(carry.concat(p.docx.rules[i] || [])); carry = []; });
+    if (k === 0) hdr = rows.length;
+    carry = carry.concat(p.docx.tail || []);
+    if (p.irregular) t.irregular = true;
+  });
+  t.rows = rows; t.docx.rules = rules; t.docx.tail = carry;
+  if (hdr) t.docx.headerRows = hdr;
+  pushBlock(t);
+}
+
+/**
+ * R237 docx mode: a table rule / spacing command at the start of `s` that the R210 rule list does not know → { len, rule }
+ * (rule: what the Word table draws — \cmidrule{a-b} as cline{a-b}, \specialrule / \Xhline as hline — or null), else null.
+ * rowStart: the cell opens a row after `\\`, where `[0.5ex]` is the row's spacing argument.
+ */
+function _ipDocxRuleAt(s, rowStart) {
+  let m = /^%[^\n]*(?:\n|$)/.exec(s);
+  if (m) return { len: m[0].length, rule: null };
+  m = /^\\cmidrule\s*(?:\[[^\]]*\])?\s*(?:\([^)]*\))?\s*(?:\{\s*(\d+)\s*-\s*(\d+)\s*\}|(\d+)\s*-\s*(\d+))/.exec(s);
+  if (m) return { len: m[0].length, rule: 'cline{' + (m[1] || m[3]) + '-' + (m[2] || m[4]) + '}' };
+  m = /^\\(?:specialrule\s*\{[^{}]*\}\s*\{[^{}]*\}\s*\{[^{}]*\}|Xhline\s*\{[^{}]*\})/.exec(s);
+  if (m) return { len: m[0].length, rule: 'hline' };
+  m = /^\\(?:(?:addlinespace|bigstrut)(?![A-Za-z])\s*(?:\[[^\]]*\])?|(?:morecmidrules|hdashline|firsthline|lasthline|tabularnewline)(?![A-Za-z])|(?:hhline|cdashline|arrayrulecolor)\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}|rowcolor\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}(?:\s*\[[^\]]*\]){0,2})/.exec(s);
+  if (m) return { len: m[0].length, rule: null };
+  if (rowStart) { m = /^\[\s*-?[\d.]+\s*(?:pt|ex|em|mm|cm|in|bp)\s*\]/.exec(s); if (m) return { len: m[0].length, rule: null }; }
+  return null;
+}
+
+/**
+ * R237 docx mode: a citation note read as text the way the PDF prints it (`[Vig80, Chapitre V,\S 3]` printed "\S 3";
+ * `{\S}7`, `$\S$1.5`, `\S\,131`). A note holding a marker (a \ref) keeps the plain form.
+ */
+function _ipDocxNoteText(ctx, s) {
+  const lb = _ipNewBuilder();
+  _ipParseInlineString(ctx, String(s || ''), { mode: 'heading', depth: 0 }, {}, lb);
+  let t = '';
+  for (let k = 0; k < lb.runs.length; k++) {
+    const r = lb.runs[k];
+    if (r.t === 'txt') t += r.s;
+    else if (r.t === 'eqimg') { const c = importEnsuremathChar(r.latex) || (_IP_DOCX_TEXT_SYMBOLS[String(r.latex).trim().replace(/^\\/, '')] || null); t += c !== null ? c : '$' + r.latex + '$'; }
+    else if (r.t === 'br') t += ' ';
+  }
+  if (/[-\x1f]/.test(t)) return _ipNoteText(s);
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * A math body's `%` comments out, as TeX reads them (R70 #1): an unescaped `%` drops the rest of
+ * its line and the line break, so `c.% note⏎\label{x}` is `c.\label{x}`. Kept in the body they
+ * hid what Export appends (`% whole-line comment \tag{2}` lost the number) — 1201.0318.
+ */
+/**
+ * R260g docx mode: source kept as written (an unknown command / environment, a macro that did not expand) is what TeX
+ * read, so its `%` comments are not in it (coling2020 `\blfootnote{ %final paper: en-us version` printed the comment).
+ * `\%` stays. lines: the line breaks are kept and a line that held only a comment goes (unknown environment lines).
+ * R260h (review B1): text TeX reads verbatim keeps every `%` — a verbatim-like environment (`Verbatim`, `minted`,
+ * `CCSXML`, `filecontents` …, also as the kept environment itself or nested in it), `\verb` / `\Verb` / `\lstinline` /
+ * `\mintinline` (any delimiter) and the target of `\url` / `\path` / `\href` (`printf("%d")` printed "printf(").
+ */
+const _IP_DOCX_VERB_ENVS = { verbatim: 1, 'verbatim*': 1, Verbatim: 1, 'Verbatim*': 1, BVerbatim: 1, 'BVerbatim*': 1, LVerbatim: 1, 'LVerbatim*': 1,
+  SaveVerbatim: 1, VerbatimOut: 1, verbatimtab: 1, listingcont: 1, verbatimwrite: 1, filecontents: 1, 'filecontents*': 1, lstlisting: 1, minted: 1,
+  comment: 1, CCSXML: 1, alltt: 1, lstinputlisting: 1, spverbatim: 1, boxedverbatim: 1, code: 1, Code: 1, pyglist: 1, pycode: 1, sageblock: 1,
+  sagesilent: 1, tcblisting: 1, tcbwritetemp: 1, mdverbatim: 1 };
+const _IP_DOCX_VERB_CMDS = { verb: 1, Verb: 1, lstinline: 1, mintinline: 1, spverb: 1 };
+const _IP_DOCX_URL_CMDS = { url: 1, path: 1, href: 1, nolinkurl: 1 };
+function _ipDocxKeptSource(ctx, s, lines) {
+  s = String(s);
+  // R269: a legacy figure call rewritten as \includegraphics shows as the author wrote it (1701.00390: \epsfig in a picture)
+  if (_ipLegacyFig.length && s.indexOf('\\includegraphics[lfxlegacy=') >= 0) {
+    // R269b N5: by the index each rewrite carries — one pass, the right original even when two rewrites read the same
+    const re = /\\includegraphics\[lfxlegacy=(\d+)/g;
+    let out = '', pos = 0, mm;
+    while ((mm = re.exec(s))) {
+      const e = _ipLegacyFig[+mm[1]];
+      if (e && s.startsWith(e.rew, mm.index)) { out += s.slice(pos, mm.index) + e.orig; pos = mm.index + e.rew.length; re.lastIndex = pos; }
+    }
+    s = out + s.slice(pos);
+  }
+  if (s.indexOf('%') < 0) return s;
+  // R260i (re-review): linear — blanks wait in `ws` until something follows them (a comment drops them in line mode);
+  // trimming them off the whole output at each comment was quadratic (20,000-line tikz: 9.4 s)
+  const out = []; let ws = '', last = '', i = 0;
+  const n = s.length;
+  const put = function (x) { if (!x) return; out.push(ws, x); ws = ''; last = x[x.length - 1]; };
+  const groupEnd = function (k) {            // s[k] === '{' → index after its matching '}' (verbatim-style: no escapes)
+    let d = 0;
+    for (let q = k; q < n; q++) { if (s[q] === '{') d++; else if (s[q] === '}' && --d === 0) return q + 1; }
+    return n;
+  };
+  while (i < n) {
+    const c = s[i];
+    if (c === '\\') {
+      let j = i + 1;
+      while (j < n && /[A-Za-z]/.test(s[j])) j++;
+      if (j === i + 1) { put(s.slice(i, i + 2)); i += 2; continue; }      // \% \\ \{ …
+      const name = s.slice(i + 1, j);
+      let k = j;
+      if (name === 'begin') {
+        const m = /^\s*\{([A-Za-z@]+\*?)\}/.exec(s.slice(j, j + 60));
+        if (m && _ipHas(_IP_DOCX_VERB_ENVS, m[1])) {
+          const close = '\\end{' + m[1] + '}', e = s.indexOf(close, j + m[0].length);
+          k = e < 0 ? n : e + close.length;
+          put(s.slice(i, k)); i = k; continue;
+        }
+      } else if (_ipHas(_IP_DOCX_VERB_CMDS, name)) {
+        if (s[k] === '*') k++;
+        while (k < n && (s[k] === ' ' || s[k] === '\t')) k++;
+        if (s[k] === '[') { const e = s.indexOf(']', k); if (e > 0) k = e + 1; }
+        if (name === 'mintinline' && s[k] === '{') k = groupEnd(k);          // the language
+        if (s[k] === '{') k = groupEnd(k);
+        else if (k < n && !/[\sA-Za-z]/.test(s[k])) { const e = s.indexOf(s[k], k + 1); k = e < 0 ? n : e + 1; }
+        put(s.slice(i, k)); i = k; continue;
+      } else if (_ipHas(_IP_DOCX_URL_CMDS, name)) {
+        while (k < n && (s[k] === ' ' || s[k] === '\t')) k++;
+        if (s[k] === '{') { k = groupEnd(k); put(s.slice(i, k)); i = k; continue; }
+      }
+      put(s.slice(i, j)); i = j; continue;
+    }
+    if (c === '%') {
+      let e = s.indexOf('\n', i); if (e < 0) e = n;
+      if (lines) {
+        ws = '';                                                           // the blanks before the comment go
+        const lineStart = out.length === 0 || last === '\n';
+        i = lineStart && e < n ? e + 1 : e;                                  // a comment-only line goes with its break
+        continue;
+      }
+      i = e;
+      if (i < n) { i++; while (i < n && (s[i] === ' ' || s[i] === '\t')) i++; }  // … with the break and the next line's indent
+      continue;
+    }
+    if (c === ' ' || c === '\t') { ws += c; i++; continue; }
+    put(c); i++;
+  }
+  out.push(ws);
+  return out.join('');
+}
+
+/**
+ * R209 docx mode: \begin{thebibliography}{widest} → a "References" heading + one paragraph per \bibitem, each
+ * starting with a U+E010 "B" key U+001F label U+E011 marker (label = the optional [label] as plain text, '' = numbered).
+ * The .bbl helper commands (natbib / revtex) print their text argument or nothing, only inside the list.
+ */
+function _ipDocxBibliography(ctx, bodyStart, bodyEnd, o, pushBlock, after) {
+  const src = ctx.src;
+  pushBlock({ t: 'heading', level: 1, runs: [{ t: 'txt', s: 'References' }], numbered: false, docx: { cmd: 'section', star: true, bib: true } });
+  const z = ctx.macros.zero, a = ctx.macros.args, saved = {};
+  const def0 = { newblock: ' ', BibitemOpen: '', bibitemStop: '', bibitemNoStop: '', EOS: '', urlprefix: '', doiprefix: 'doi: ' };
+  const def1 = { natexlab: '#1', BibitemShut: '', eprint: '#1', bibnamefont: '#1', bibfnamefont: '#1', citenamefont: '#1', citename: '#1' /* R232: ACL .bst */, enquote: '“#1”', urlstyle: '', doibase: '', selectlanguage: '', bibAnnoteFile: '', bibAnnote: '' };
+  const def2 = { bibinfo: '#2', bibfield: '#2', Eprint: '#2', href: '#2', citeauthoryear: '#1(#2)', Doi: '#2' /* R237: revtex \Doi{doi}{text} */ };
+  // R237: imsart (IMS / Bernoulli) structured .bbl, as imsart.sty prints it: given names (\bfnm) are dropped in author lists,
+  // the initials stay; journal and series in italics, volume in bold; \bdoi prints nothing (printbiddoi is off), \bmrnumber = MR n.
+  // ACM's .bbl helpers, as its own \ifx…\def lines define them (\showISBNx … print nothing, \showURL is \relax before {url}).
+  ['bauthor', 'beditor', 'bsnm', 'binits', 'bparticle', 'bsuffix', 'byear', 'btitle', 'bpages', 'bnote', 'bedition', 'bpublisher',
+   'bhowpublished', 'betal', 'binstitution', 'bnumber', 'baddress', 'bchapter', 'bschool', 'bissue', 'borganization', 'bconference',
+   'showarticletitle', 'showDOI', 'shownote'].forEach(function (n) { def1[n] = '#1'; });
+  def1.blocation = '#1';                                                             // R242 B10: imsart publisher place (1306.0076)
+  ['bfnm', 'bdoi', 'bid', 'showISBNx', 'showISBNxiii', 'showISSN', 'showCODEN', 'showLCCN'].forEach(function (n) { def1[n] = ''; });
+  def1.bjournal = '\\textit{#1}'; def1.bseries = '\\textit{#1}'; def1.bbooktitle = '\\textit{#1}'; def1.bvolume = '\\textbf{#1}'; def1.bmrnumber = 'MR#1';
+  def0.AND = 'and '; def0.endbibitem = ''; def0.showURL = '';
+  def0.BIBentryALTinterwordspacing = ''; def0.BIBentrySTDinterwordspacing = '';   // IEEEtran .bbl spacing switches
+  def1.etalchar = '#1';                                                             // amsalpha label "[dPRH+98]"
+  const put = function (tgt, tag, n, v) { if (!(tag + n in saved)) saved[tag + n] = tgt[n]; tgt[n] = v; };
+  Object.keys(def0).forEach(function (n) { put(z, 'z', n, def0[n]); });
+  Object.keys(def1).forEach(function (n) { put(a, 'a', n, { nArgs: 1, optDefault: null, body: def1[n], delimited: false }); });
+  Object.keys(def2).forEach(function (n) { put(a, 'a', n, { nArgs: 2, optDefault: null, body: def2[n], delimited: false }); });
+  // R242 B10: a .bst's own helpers at the top of the list — \providecommand{\DOIprefix}{doi:}, \providecommand{\URLprefix}{URL: }
+  // (1606.00495: 74 "\DOIprefix" as text). Zero- and one-argument forms, unless the document defines the name itself.
+  {
+    const first = src.slice(bodyStart, bodyEnd).search(/\\bibitem(?![A-Za-z])/);
+    const head = src.slice(bodyStart, first < 0 ? bodyEnd : bodyStart + first);
+    const reP = /\\(?:providecommand|newcommand|def)\*?\s*\{?\\([A-Za-z@]+)\}?\s*(?:\[([01])\])?\s*\{/g; let pm;
+    while ((pm = reP.exec(head))) {
+      const g = _ipReadGroup(head, pm.index + pm[0].length - 1, head.length); if (!g) continue;
+      reP.lastIndex = g.end;
+      const n = pm[1];
+      if (def0[n] !== undefined || def1[n] !== undefined || def2[n] !== undefined) continue;
+      if (/^(url|doi|path|href|hyperref|emph|textit|textbf|texttt|textsc|textrm|mbox|natexlab|bibinfo|bibfield|newblock)$/.test(n)) continue;   // read natively
+      if (z[n] !== undefined || a[n] !== undefined) continue;
+      if (pm[2] === '1') put(a, 'a', n, { nArgs: 1, optDefault: null, body: g.body, delimited: false });
+      else put(z, 'z', n, g.body);
+    }
+  }
+  try {
+    let s = bodyStart;
+    const g0 = _ipReadGroup(src, s, bodyEnd); if (g0) s = g0.end;
+    const re = /\\bibitem(?![A-Za-z])/g; re.lastIndex = s;
+    const starts = []; let m;
+    while ((m = re.exec(src)) && m.index < bodyEnd) starts.push(m.index);
+    for (let k = 0; k < starts.length; k++) {
+      let p = starts[k] + 8;
+      let label = '';
+      const opt = _ipReadOptional(src, p, bodyEnd);
+      if (opt) {
+        p = opt.end;
+        const lb = _ipNewBuilder();
+        _ipParseInlineString(ctx, opt.body, { mode: 'heading', depth: 0 }, {}, lb);
+        // (R222 review: the label's own markers — \ref, \cite, \the<c> inside \bibitem[…] — would break the B marker)
+        label = lb.runs.map(function (r) { return r.t === 'txt' ? r.s : (r.t === 'eqimg' ? r.latex : ''); }).join('').replace(/\uE010[^\uE011]*\uE011/g, '').replace(/[\uE010-\uE012\x1f]/g, '').replace(/\s+/g, ' ').trim();
+      }
+      // `\bibitem[label]%⏎ {key}` (ACM .bbl): a comment and line break between the label and the key
+      for (let q; (q = /^\s*%[^\n]*\n/.exec(src.slice(p, Math.min(bodyEnd, p + 400)))); ) p += q[0].length;
+      const g = _ipReadGroup(src, p, bodyEnd); if (!g) continue;
+      const key = g.body.trim();
+      const textEnd = k + 1 < starts.length ? starts[k + 1] : bodyEnd;
+      const tmp = [];
+      _ipParseBlocks(ctx, tmp, g.end, textEnd, { nesting: o.nesting, align: null });
+      const mark = { t: 'txt', s: '\uE010B' + key + '\x1f' + label + '\uE011' };
+      const para = tmp.find(function (x) { return x.t === 'para'; });
+      if (para) { para.runs = [mark].concat(para.runs); para.docx = { bibitem: key }; }
+      else tmp.unshift({ t: 'para', align: null, runs: [mark], docx: { bibitem: key } });
+      for (let j = 0; j < tmp.length; j++) pushBlock(tmp[j]);
+    }
+  } finally {
+    Object.keys(saved).forEach(function (k) { const tgt = k[0] === 'z' ? z : a, n = k.slice(1); if (saved[k] === undefined) delete tgt[n]; else tgt[n] = saved[k]; });
+  }
+  return after;
+}
+
+/** R299: the Word document's parse (the converter core calls it through Tex2DocxApi deps). */
+function parseTexWord(tex, opts) {
+  return texParseCore(tex, _ipProfileWord(), opts || {});
 }
 
 // ==== engine/omml/src/omml-engine.js ====
@@ -13460,7 +13789,7 @@ function _lfxCanonJoin(a, b) {
  *
  * convertCore(tex, deps, opts) → { blocks, report, stats, labelOf, targets, warnings, res }
  *   tex   — the main .tex source (string)
- *   deps  — { importParseTex, OmmlEngine } (the bundle's own)
+ *   deps  — { parseTex, OmmlEngine } (the bundle's own; parseTex = tex-parse-word.js parseTexWord, R299)
  *   opts  — { liveFields (default true; false = SEQ / REF fields written as their numbers, R260 D-1), onProgress }
  * Every number is ours: a LaTeX counter model over the docx-mode IR (see the R209 header kept below); the .aux is never read.
  */
@@ -13901,7 +14230,7 @@ function _lfxCanonJoin(a, b) {
     while ((m = re.exec(body))) addReset(m[1].trim(), m[2].trim());
   }
   report.model = { hasChapter, revtex, secnumdepth, theFmt: JSON.parse(JSON.stringify(theFmt)), parentOf: Object.assign({}, parentOf) };
-  const res = deps.importParseTex(tex, { docx: true, pageCmds: opts.pageCmds || null });
+  const res = deps.parseTex(tex, { pageCmds: opts.pageCmds || null });
   const ir = res.ir;
   // R242 (R241-3, leader): an unknown command the parser kept as text in running text is a loss — dark red like ?? / ?
   // (users don't read the report). The parser's run is mono and starts with the command; Import's IR is unchanged.
@@ -16033,7 +16362,7 @@ function _lfxCanonJoin(a, b) {
  * tex2docx.js — R210: the web page's API (frozen v1, .tmp/r210_api.md in the main repo).
  *   Tex2Docx.convert(files, opts) → Promise<{ docxBlob?, docxBytes, fileName, report, stats }>
  * Pure JS (UMD). Dependencies are the bundle's own modules, passed in by the bundle (or required in Node):
- *   importParseTex, OmmlEngine, DocxWriter, Tex2DocxCore, Tex2DocxZip.
+ *   parseTex (the Word parse, R299), OmmlEngine, DocxWriter, Tex2DocxCore, Tex2DocxZip.
  * Nothing leaves the page: no network, no storage.
  */
 (function (root, factory) {
@@ -16369,7 +16698,7 @@ function _lfxCanonJoin(a, b) {
       var key = (env ? 'E:' : 'C:') + name; if (key in seen) return seen[key];
       var k = false;
       try {
-        var w = deps.importParseTex('\\documentclass{article}\\begin{document}' + (env ? '\\begin{' + name + '}x\\end{' + name + '}' : '\\' + name + '{x}') + '\\end{document}', { docx: true }).warnings || [];
+        var w = deps.parseTex('\\documentclass{article}\\begin{document}' + (env ? '\\begin{' + name + '}x\\end{' + name + '}' : '\\' + name + '{x}') + '\\end{document}', {}).warnings || [];
         k = !w.some(function (x) { return env ? /^(unknown_environment|environment_read_as_text)$/.test(x.code) : x.code === 'unknown_command' && (x.detail || {}).cmd === name; });
         if (!k && !env) { var c = deps.OmmlEngine.convert('\\' + name + '{x}', { display: false, tagMode: 'none' }); k = !(c.warnings || []).some(function (x) { return x.code === 'unknown_command' && x.cmd === name; }); }
       } catch (e) { k = true; }     // a probe that fails: leave the name to the converter
@@ -16939,8 +17268,8 @@ function _lfxCanonJoin(a, b) {
 });
 
 }).call(__lfx);
-var __api = __lfx.Tex2DocxApi ? __lfx.Tex2DocxApi({ importParseTex: importParseTex, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxZip: __lfx.Tex2DocxZip, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive }) : null;
+var __api = __lfx.Tex2DocxApi ? __lfx.Tex2DocxApi({ parseTex: parseTexWord, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxZip: __lfx.Tex2DocxZip, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive }) : null;
 var __license = __lfx.Tex2DocxLicense ? __lfx.Tex2DocxLicense({ judge: _lfxLsJudge, LFX_LS: LFX_LS, LFX_VARIANTS: LFX_VARIANTS }) : null;
-return { importParseTex: importParseTex, importWarningMessage: importWarningMessage, IMPORT_WARNING_TEXT: IMPORT_WARNING_TEXT, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, convert: __api && __api.convert, figureTargets: __api && __api.figureTargets, Tex2DocxError: __api && __api.Tex2DocxError, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive, PdfRaster: __lfx.Tex2DocxPdfRaster, license: __license, version: "515eff0", sources: {"src/ExportText.gs":"9c42e24aa870","src/ExportEquation.gs":"19dd14f1825d","src/ExportEmit.gs":"4ca41a4ec8eb","src/LicenseLS.gs":"74de97b5353a","src/ExportSelfTestData.gs":"6df6b6bd8a87","src/ImportText.gs":"f13da45be21b","src/ImportParse.gs":"8c41ff76d1c4","src/ImportPlan.gs":"eea67b47952e","src/ExportTree.gs":"6e234eb3411f","src/LfxPath.gs":"d5a9b319afe6","engine/omml/src/omml-engine.js":"258673e6e458","engine/docx/src/docx-writer.js":"e5a9d40dba12","engine/docx/src/tex2docx-core.js":"0b91f4b27467","engine/docx/src/zip.js":"e32c65171933","engine/docx/src/bib.js":"daa8f7cb4d19","engine/docx/src/license-web.js":"d770843c9e0a","engine/docx/src/archive.js":"b5d477772f80","engine/docx/src/pdf-raster.js":"8e1e0bd47d7f","engine/docx/src/tex2docx.js":"198f6200e49f"} };
+return { importParseTex: importParseTex, parseTexWord: parseTexWord, importWarningMessage: importWarningMessage, IMPORT_WARNING_TEXT: IMPORT_WARNING_TEXT, OmmlEngine: __lfx.OmmlEngine, DocxWriter: __lfx.DocxWriter, convert: __api && __api.convert, figureTargets: __api && __api.figureTargets, Tex2DocxError: __api && __api.Tex2DocxError, Tex2DocxCore: __lfx.Tex2DocxCore, Tex2DocxBib: __lfx.Tex2DocxBib, Tex2DocxArchive: __lfx.Tex2DocxArchive, PdfRaster: __lfx.Tex2DocxPdfRaster, license: __license, version: "433426d", sources: {"src/ExportText.gs":"9c42e24aa870","src/ExportEquation.gs":"19dd14f1825d","src/ExportEmit.gs":"4ca41a4ec8eb","src/LicenseLS.gs":"74de97b5353a","src/ExportSelfTestData.gs":"6df6b6bd8a87","src/ImportText.gs":"f13da45be21b","src/ImportCore.gs":"33713a2bdee5","src/ImportParse.gs":"cfec2dd245e7","src/ImportPlan.gs":"eea67b47952e","src/ExportTree.gs":"6e234eb3411f","src/LfxPath.gs":"d5a9b319afe6","engine/docx/src/tex-parse-word.js":"058d83d3a584","engine/omml/src/omml-engine.js":"258673e6e458","engine/docx/src/docx-writer.js":"e5a9d40dba12","engine/docx/src/tex2docx-core.js":"1c6884918b68","engine/docx/src/zip.js":"e32c65171933","engine/docx/src/bib.js":"daa8f7cb4d19","engine/docx/src/license-web.js":"d770843c9e0a","engine/docx/src/archive.js":"b5d477772f80","engine/docx/src/pdf-raster.js":"8e1e0bd47d7f","engine/docx/src/tex2docx.js":"9c672cfb79da"} };
 })();
 if (typeof module === "object" && module && module.exports) module.exports = Tex2Docx;
