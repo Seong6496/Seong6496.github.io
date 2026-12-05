@@ -5,7 +5,7 @@ permalink: /latexflow/terms/
 description: Terms of Service for the LaTeXFlow Google Docs™ Add-on, Web app and .tex to Word converter.
 ---
 
-*Last updated: 2026-12-02. Purchases made before 2026-12-02 keep the terms that were in force when they were bought.*
+*Last updated: 2026-12-05. Purchases made before 2026-12-05 keep the terms that were in force when they were bought.*
 
 By installing or using **LaTeXFlow** — the **Google Docs™ Add-on** ("the Add-on"), the **Web app** at `mathsystem.dev/latexflow/web/` ("the Web app") or the **.tex to Word converter** at `mathsystem.dev/latexflow/tex-to-docx/` ("the Converter") — you agree to these Terms of Service. Sections marked **(Add-on)** apply only to the Add-on; sections marked **(Web app)** apply only to the Web app; sections marked **(Converter)** apply only to the Converter; unmarked sections apply to all of them.
 
@@ -46,9 +46,9 @@ We refund a purchase only when one of these facts is true and you email **suppor
 
 - the licence key was never activated;
 - you were charged twice or in error;
-- Export produces no `.tex` file, or Import writes nothing to the document, we reproduce this with the same document or file, and we cannot fix it within 7 days of your report.
+- Export produces no `.tex` file, or Import writes nothing to the document, you share that document or send that file with your request, we reproduce this with the same document or file, and we cannot fix it within 7 days of your report. If the same document or file works when we try it, the purchase is not refunded.
 
-We do not refund because of the content of a file or document that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. Without a licence key, a free preview of Export or Import gives the full report and the first 30% of the document or file, so you can check the result on your own document before buying; the [Export & Import page](/latexflow/export/) lists what they carry over and what they do not. Renewal payments of a subscription are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
+We do not refund because of the content of a file or document that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. A pass or subscription counts as used once its licence key has been activated on a Google account. Without a licence key, a free preview of Export or Import gives the full report and the first 30% of the document or file, so you can check the result on your own document before buying; the [Export & Import page](/latexflow/export/) lists what they carry over and what they do not. Renewal payments of a subscription are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
 
 Lemon Squeezy, as the payment processor, may also refund a purchase within 60 days of purchase at its own discretion. Refunds go back to the original payment method and can take up to 10 days to appear on your statement.
 
@@ -73,9 +73,9 @@ We refund a purchase only when one of these facts is true and you email **suppor
 
 - the licence key was never activated;
 - you were charged twice or in error;
-- a `.tex` upload produces no `.docx` (the conversion stops with an error), we reproduce this with the same file, and we cannot fix it within 7 days of your report.
+- a `.tex` upload produces no `.docx` (the conversion stops with an error), you send us that file with your request, we reproduce this with the same file, and we cannot fix it within 7 days of your report. If the same file converts when we try it, the purchase is not refunded.
 
-We do not refund because of the content of a `.docx` that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. The free first 3 pages and the full report let you check the result on your own file before buying. Renewal payments are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
+We do not refund because of the content of a `.docx` that was produced (a formula, the layout, a command that was not carried over), a change of mind, or a pass that has been used. A pass or subscription counts as used once its licence key has been activated in a browser. The free first 3 pages and the full report let you check the result on your own file before buying. Renewal payments are not refunded; cancel before the next renewal instead. When a purchase is refunded, its licence key is revoked.
 
 Polar, as the merchant of record, may also refund a purchase within 60 days of purchase at its own discretion. Refunds go back to the original payment method and can take up to 10 days to appear on your statement.
 
