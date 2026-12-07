@@ -1,18 +1,33 @@
 name: 'Automatic build'
+# R309: GitHub Pages from GitHub Actions (Settings → Pages → Source: GitHub Actions). The site is built here and uploaded
+# as a Pages artifact; nothing is pushed to gh-pages any more. The LaTeXFlow web tools (latexflow/web/,
+# latexflow/tex-to-docx/: page, minified engine bundle, pdf.js, shots) are NOT in this repo — the private repo
+# google-docs-latex-addon publishes them as the release asset `web-latest/web-build.tgz` (after its page-check gates)
+# and sends `repository_dispatch: web-build`; this job adds them to _site before the upload.
 on:
   push:
     branches:
       - master
   workflow_dispatch: {}
+  repository_dispatch:
+    types: [web-build]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# one deploy at a time; a newer run waits, an in-flight deploy is never cancelled half way
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  continuous-delivery:
-
+  build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0  # for posts's lastmod
 
@@ -22,5 +37,33 @@ jobs:
           ruby-version: 2.7
           bundler-cache: true
 
-      - name: Deploy
-        run: bash tools/deploy.sh
+      # build + html-proofer, no deploy (deploy.sh's own gh-pages push is not used any more)
+      - name: Build and test
+        run: bash tools/deploy.sh --dry-run
+
+      - name: Add the web tools (private build, release web-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GDLA_WEB_READ }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/web"
+          gh release download web-latest --repo Seong6496/google-docs-latex-addon \
+            --pattern web-build.tgz --pattern web-build.tgz.sha256 --dir "$RUNNER_TEMP/web"
+          (cd "$RUNNER_TEMP/web" && sha256sum -c web-build.tgz.sha256)
+          bash tools/add-web-tools.sh "$RUNNER_TEMP/web/web-build.tgz" _site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
