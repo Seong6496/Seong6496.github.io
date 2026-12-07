@@ -3,7 +3,10 @@ name: 'Automatic build'
 # as a Pages artifact; nothing is pushed to gh-pages any more. The LaTeXFlow web tools (latexflow/web/,
 # latexflow/tex-to-docx/: page, minified engine bundle, pdf.js, shots) are NOT in this repo — the private repo
 # google-docs-latex-addon publishes them as the release asset `web-latest/web-build.tgz` (after its page-check gates)
-# and sends `repository_dispatch: web-build`; this job adds them to _site before the upload.
+# and sends `repository_dispatch: web-build`. Every run (a post push, the daily rebuild, a dispatch) fetches the
+# newest tool build and adds it to _site, then html-proofer, the C0 guard and the R36 privacy lint check the final _site.
+# If the tool build can't be fetched, the previous one is deployed (tools/fetch-web-tools.sh) and the report job
+# turns the run red after the deploy.
 on:
   push:
     branches:
@@ -14,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # fallback: the previous run's github-pages artifact
   pages: write
   id-token: write
 
@@ -25,6 +29,9 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      tools: ${{ steps.tools.outputs.source }}
+      privacy: ${{ steps.privacy.outcome }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -37,25 +44,43 @@ jobs:
           ruby-version: 2.7
           bundler-cache: true
 
-      # build + html-proofer, no deploy (deploy.sh's own gh-pages push is not used any more)
-      - name: Build and test
-        run: bash tools/deploy.sh --dry-run
+      # = tools/deploy.sh's build (baseurl is empty); its test runs below, on the final _site
+      - name: Build
+        run: JEKYLL_ENV=production bundle exec jekyll b -d _site
 
-      - name: Add the web tools (private build, release web-latest)
+      - name: Fetch the web tools (private build, release web-latest)
+        id: tools
         env:
-          GH_TOKEN: ${{ secrets.GDLA_WEB_READ }}
+          GDLA_TOKEN: ${{ secrets.GDLA_WEB_READ }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash tools/fetch-web-tools.sh "$RUNNER_TEMP/web"
+
+      - name: Add the web tools
         run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/web"
-          gh release download web-latest --repo Seong6496/google-docs-latex-addon \
-            --pattern web-build.tgz --pattern web-build.tgz.sha256 --dir "$RUNNER_TEMP/web"
-          (cd "$RUNNER_TEMP/web" && sha256sum -c web-build.tgz.sha256)
           bash tools/add-web-tools.sh "$RUNNER_TEMP/web/web-build.tgz" _site
+          echo "" > _site/.nojekyll   # as deploy.sh wrote it on gh-pages (not needed by Actions Pages; keeps the file set)
+
+      # = tools/deploy.sh's test, now including the tool pages
+      - name: Test (html-proofer)
+        run: bundle exec htmlproofer --disable-external --check-html --allow_hash_href _site
+
+      # R308c: a C0 control character (other than tab / LF / CR) in a page or script failed the deploy on 12-07
+      - name: No control characters
+        run: bash tools/check-control-chars.sh _site
+
+      # R36 privacy lint on the tool files (the rest of the site is linted from source by lint-posts.yml). As before
+      # R309, a hit does not stop the deploy; the report job turns the run red.
+      - name: Privacy lint (web tools)
+        id: privacy
+        continue-on-error: true
+        working-directory: _site
+        run: bash ../tools/lint-privacy.sh latexflow/web latexflow/tex-to-docx
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+          retention-days: 30   # fetch-web-tools.sh falls back to it
 
   deploy:
     needs: build
@@ -67,3 +92,29 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  # after a successful deploy: red run (and GitHub's failure email) when the tools were not the newest build or the
+  # privacy lint hit
+  report:
+    needs: [build, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Web tools and privacy lint
+        env:
+          TOOLS: ${{ needs.build.outputs.tools }}
+          PRIVACY: ${{ needs.build.outputs.privacy }}
+        run: |
+          fail=0
+          echo "### LaTeXFlow web tools: $TOOLS" >>"$GITHUB_STEP_SUMMARY"
+          if [ "$TOOLS" != "release" ]; then
+            echo "::error::Site deployed, but with the PREVIOUS web tools build ($TOOLS): release web-latest could not be fetched. Check the blog secret GDLA_WEB_READ (fine-grained token, google-docs-latex-addon Contents: Read-only), then re-run this workflow."
+            echo "Deployed with the previous tool build - renew GDLA_WEB_READ and re-run." >>"$GITHUB_STEP_SUMMARY"
+            fail=1
+          fi
+          if [ "$PRIVACY" != "success" ]; then
+            echo "::error::Site deployed, but the R36 privacy lint hit in the web tools (see the build job's 'Privacy lint' step)."
+            echo "Privacy lint hit in the web tools." >>"$GITHUB_STEP_SUMMARY"
+            fail=1
+          fi
+          exit $fail
