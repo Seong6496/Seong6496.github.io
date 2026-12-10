@@ -12,7 +12,7 @@ description: "Most LaTeX papers keep their plots as PDF files. Word can't take a
 ---
 
 <!-- R315 (web, 2026-12-10). Series "since 12-01", post 1. Feature = R297 (gdla-main 688488e9, live 12-03).
-Picture (R315c): arXiv:2509.01465 pages 3-4, Figure 1, Word 2016, full conversions (.tmp/r315/full.js: old bundle b5a0b0bd vs live main bundle, PDF figures rendered with pdftoppm 200 dpi). Earlier crop (R315/R315b): Before = old live bundle (main b5a0b0bd, engine f3e3d787) free preview; Now = the live page's free download (R297g, .tmp/r297g/docx/g_2509.01465_zip.docx). Script: R315 scratchpad crop.py.
+Picture (R315c): arXiv:2509.01465 pages 3-4, Figure 1, Word 2016, Before = old bundle b5a0b0bd full conversion (.tmp/r315/full.js). After (R315d) = live output: page 3 = the live page's free download, page 4 = live bundle full conversion with the live page's own pdf.js render of Figure 1 (.tmp/r315/live.js, full_live.js). Earlier crop (R315/R315b): Before = old live bundle (main b5a0b0bd, engine f3e3d787) free preview; Now = the live page's free download (R297g, .tmp/r297g/docx/g_2509.01465_zip.docx). Script: R315 scratchpad crop.py.
 User 12-10: no internal test numbers in posts (no project/figure counts, dpi, Word/schema counts). -->
 
 If you made your plots in Python, MATLAB or R, they probably went into the paper as PDF files:
