@@ -34,6 +34,10 @@ Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. Th
 - **More of the paper's front and back.** Every author and affiliation (authblk, elsarticle, revtex, acmart and others), superscript citations when your style uses them, biblatex `\textcite` and `\parencite` with a `.bib`, and long tables with a header row that repeats on each page.
 - **One screen.** The drop box, the result and a few example pages are on one screen, so you see the report without scrolling.
 
+## Since launch
+
+- [PDF figures are now placed in the Word file](/blog/en/posts/latex-pdf-figures-in-word/) (11 December)
+
 ## What you get in every Word file
 
 - **Numbers that still work.** Section, equation, figure, table and theorem numbers are Word fields, and so is every `\ref` and `\eqref`. Add an equation in Word, update fields, and the numbers after it move. If a journal wants plain numbers, switch live cross-references off: the numbers are written as text and still link to their targets.
