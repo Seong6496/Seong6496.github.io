@@ -28,9 +28,7 @@ If you made your plots in Python, MATLAB or R, they probably went into the paper
 
 pdfLaTeX takes a PDF figure as it is, so most papers keep their plots and diagrams this way. Word doesn't. You can't paste a PDF into a Word document as a picture, so when a journal or a co-author asked for a `.docx`, each of these figures needed a step by hand.
 
-Until this month our [.tex to Word converter](/blog/en/posts/latex-to-word-converter-open/) did the same thing you would have done: it left a box where the figure belonged, with the caption and number kept, and a line in the report naming the file. PNG and JPG figures went in; PDF figures waited for you.
-
-They don't wait any more.
+When we opened our program, our [.tex to Word converter](/blog/en/posts/latex-to-word-converter-open/) did the same thing you would have done: it left a box where the figure belonged, with the caption and number kept, and a line in the report naming the file. PNG and JPG figures went in; PDF figures waited for you.
 
 ## What changed
 
