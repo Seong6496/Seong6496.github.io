@@ -13,7 +13,7 @@ description: "The .tex to Word converter is open. Drop the whole project as a .z
 
 <!-- R280 (corpus, 2026-11-30). Rewrite of the R262 draft for 12-01. Every number and claim with its source: google-docs-latex-addon/.tmp/r280_launch_post.md.
 Deployed bundle: feat/web-r260 6f06bf6e = engine gdla-tex2docx f3e3d787. Public numbers = R243 held-out set only.
-Overleaf .zip post (R274) moved to 12-02 (user 11-30): it is NOT linked here, because a 12-01 build would not contain it and html-proofer fails on the internal link. Add the link (end of "Drop the whole project") on or after 12-02. -->
+Overleaf .zip post (R274, 12-02) linked at the end of "Drop the whole project" on 2026-12-10 (R315). -->
 
 A LaTeX paper is more than one file: chapters pulled in with `\input`, a folder of figures, a `.bib`, sometimes the journal's own `.sty`. When a journal or a supervisor asks for Word, all of it has to arrive in one `.docx`, with the numbers LaTeX computed still right.
 
@@ -23,7 +23,7 @@ The .tex to Word converter we wrote about [here](/blog/en/posts/latex-to-word-do
 
 ## Drop the whole project
 
-Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. The converter finds the main file, reads every `\input`, `\include`, `\subfile` and `\import` in place, and takes the `.bib` or `.bbl` from the same archive. A single `.tex` file still works too.
+Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. The converter finds the main file, reads every `\input`, `\include`, `\subfile` and `\import` in place, and takes the `.bib` or `.bbl` from the same archive. A single `.tex` file still works too. On Overleaf, [download the project as one .zip](/blog/en/posts/overleaf-project-zip-for-word/).
 
 ## What is new since the first build
 
