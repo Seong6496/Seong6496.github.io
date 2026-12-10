@@ -38,8 +38,8 @@ PDF figures are now placed in the Word file like any other figure. The converter
 
 Here is Figure 1 of an arXiv paper in Word, converted from the same source before and after the change:
 
-![The same figure in Word, converted before and after the change. Before: a grey dashed box reading "[Image: Snub_Square_Tiling_Uni_Cell.pdf — insert here]" above the caption "Figure 1: The unit cell of the snub square lattice". Now: the lattice diagram with points O, A, B, C, D and E above the same caption.](/assets/img/posts/2026-12-11-latex-pdf-figures-in-word/01-pdf-figure-before-after.webp){: width="720" }
-_arXiv:2509.01465, Figure 1, opened in Word 2016. Top: the box from before. Bottom: the figure as it is placed now._
+![The same figure in Word, converted from the same source before and after the change. Before: Word got an empty grey dashed box reading "[Image: Snub_Square_Tiling_Uni_Cell.pdf — insert here]" where the PDF figure belongs, above the caption "Figure 1: The unit cell of the snub square lattice". After: the PDF figure, a lattice diagram with points O, A, B, C, D and E, is placed in the Word file above the same caption.](/assets/img/posts/2026-12-11-latex-pdf-figures-in-word/01-pdf-figure-before-after.webp){: width="720" }
+_arXiv:2509.01465, Figure 1, opened in Word 2016. Before: an empty box where the PDF figure belongs. After: the PDF figure placed in the Word file._
 
 Nothing about the source has to change. The `figures/` folder can stay as it is, file names and subfolders included.
 
