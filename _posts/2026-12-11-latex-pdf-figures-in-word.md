@@ -12,7 +12,7 @@ description: "Most LaTeX papers keep their plots as PDF files. Word can't take a
 ---
 
 <!-- R315 (web, 2026-12-10). Series "since 12-01", post 1. Feature = R297 (gdla-main 688488e9, live 12-03).
-Picture: arXiv:2509.01465 page 3, Figure 1, Word 2016. Before = old live bundle (main b5a0b0bd, engine f3e3d787) free preview; Now = the live page's free download (R297g, .tmp/r297g/docx/g_2509.01465_zip.docx). Script: R315 scratchpad crop.py.
+Picture (R315c): arXiv:2509.01465 pages 3-4, Figure 1, Word 2016, full conversions (.tmp/r315/full.js: old bundle b5a0b0bd vs live main bundle, PDF figures rendered with pdftoppm 200 dpi). Earlier crop (R315/R315b): Before = old live bundle (main b5a0b0bd, engine f3e3d787) free preview; Now = the live page's free download (R297g, .tmp/r297g/docx/g_2509.01465_zip.docx). Script: R315 scratchpad crop.py.
 User 12-10: no internal test numbers in posts (no project/figure counts, dpi, Word/schema counts). -->
 
 If you made your plots in Python, MATLAB or R, they probably went into the paper as PDF files:
@@ -34,10 +34,10 @@ When we opened our program, our [.tex to Word converter](/blog/en/posts/latex-to
 
 PDF figures are now placed in the Word file like any other figure. The converter takes each PDF named in `\includegraphics`, turns it into a picture and puts it where the figure is in your source, at the width you gave it (`width=0.6\textwidth`, `scale=0.8` and so on). The caption, the figure number and every `\ref` to it stay as they were.
 
-Here is Figure 1 of an arXiv paper in Word, converted from the same source before and after the change:
+Here is a page of an arXiv paper in Word, converted from the same source before and after the change:
 
-![The same figure in Word, converted from the same source before and after the change. Before: Word got an empty grey dashed box reading "[Image: Snub_Square_Tiling_Uni_Cell.pdf — insert here]" where the PDF figure belongs, above the caption "Figure 1: The unit cell of the snub square lattice". After: the PDF figure, a lattice diagram with points O, A, B, C, D and E, is placed in the Word file above the same caption.](/assets/img/posts/2026-12-11-latex-pdf-figures-in-word/01-pdf-figure-before-after.webp){: width="720" }
-_arXiv:2509.01465, Figure 1, opened in Word 2016. Before: an empty box where the PDF figure belongs. After: the PDF figure placed in the Word file._
+![Part of the same page of the paper in Word, converted from the same source before and after the change. Before: the paragraph ending "can then be extracted as output", then an empty grey dashed box reading "[Image: Snub_Square_Tiling_Uni_Cell.pdf — insert here]" where the PDF figure belongs, the caption "Figure 1: The unit cell of the snub square lattice", the paragraph below it and, on the next page, section 2.2. After: the same paragraph, then the PDF figure, a lattice diagram with points O, A, B, C, D and E, placed in the Word file above the same caption; the paragraph below moves to the top of the next page, followed by section 2.2.](/assets/img/posts/2026-12-11-latex-pdf-figures-in-word/01-pdf-figure-before-after.webp){: width="720" }
+_arXiv:2509.01465, pages 3 and 4 in Word 2016. Before: an empty box where the PDF figure belongs. After: the PDF figure is placed, with the text above and below it as in the paper._
 
 Nothing about the source has to change. The `figures/` folder can stay as it is, file names and subfolders included.
 
