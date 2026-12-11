@@ -15,7 +15,7 @@ description: "Copying a passage from your .tex file or Overleaf into Google Docs
 
 To copy LaTeX from a `.tex` file or Overleaf into Google Docs™, paste the passage, then put each displayed equation on **one line** between `$$…$$` and convert it with the free LaTeXFlow add-on. Inline `$…$` maths often turns into Docs equations by itself on the paste, but `align` blocks, `\label`, `\ref` and `\cite` stay as raw text until you rewrite them.
 
-Below is one passage from a paper, pasted and fixed step by step. For a chatbot answer instead of your own source, see [how to copy math from ChatGPT to Google Docs™](/blog/en/posts/copy-latex-from-chatgpt-to-google-docs/); for a whole `.tex` file, see [how to convert a LaTeX file to Google Docs™](/blog/en/posts/latex-file-into-google-docs-what-works-today/).
+Below is one passage from a paper, pasted and fixed step by step. For a whole `.tex` file, see [how to convert a LaTeX file to Google Docs™](/blog/en/posts/latex-file-into-google-docs-what-works-today/).
 
 ## 1. What a plain paste does
 

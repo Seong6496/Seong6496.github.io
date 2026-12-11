@@ -75,8 +75,8 @@ _수식 상자로는 만들 수 없는 경우 나누기를 LaTeX 한 줄로._
 **수식에 번호를 붙일 수 있나요?**
 수식 상자에는 번호 기능이 없습니다. 탭 정지로 오른쪽 끝에 번호를 두는 방법은 [How to Number Equations in Google Docs™(영어)](/blog/en/posts/number-equations-in-google-docs/)에 있습니다.
 
-**챗지피티에서 복사한 수식은 어떻게 넣나요?**
-복사 버튼으로 복사해 붙여 넣으면 일부는 구글 독스가 스스로 수식으로 바꾸고, 남은 LaTeX 는 애드온의 Scan 으로 바꿉니다. 자세한 순서는 [구글 독스에 수식 붙여 넣기](/blog/posts/google-docs-paste-math-chatgpt/)에 있습니다.
+**다른 곳에서 복사한 LaTeX 도 수식이 되나요?**
+붙여 넣은 `$…$` 는 구글 독스가 스스로 수식으로 바꾸기도 하고, 글자로 남은 LaTeX 는 애드온의 Scan 으로 바꿉니다. 자세한 순서는 [구글 독스에 수식 붙여 넣기](/blog/posts/google-docs-paste-math-chatgpt/)에 있습니다.
 
 ## 정리
 
