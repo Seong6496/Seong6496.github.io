@@ -1,5 +1,5 @@
 ---
-title: "Download Your Overleaf Project as One .zip for Word"
+title: "LaTeX to Word From Overleaf: Download the Project as One .zip"
 date: 2026-12-02 09:00:00 +0900
 lang: en
 locale: en_US
