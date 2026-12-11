@@ -25,7 +25,7 @@ p(x)=a_0+a_1x+a_2x^2+a_3x^3+a_4x^4+ \dots +a_{17}x^{17}+a_{18}x^{18},
 
 LaTeX keeps a display like this on one line, and you break it yourself if it doesn't fit. Word works differently. When an equation is wider than the page, Word breaks it at a `+`, `−` or `=` and continues on the next line, indented under the first.
 
-That only works when Word can see those signs. Until this week, in equations like the one above, our [.tex to Word converter](/blog/en/posts/latex-to-word-converter-open/) tied each `+` to the term after it. Word saw one long block with nowhere to break, so the line ran past the right edge of the page. The spacing was tight too, because Word puts no space around a sign it doesn't treat as a sign.
+That only works when Word can see those signs. In our .tex to Word converter as it opened ([launch post](/blog/en/posts/latex-to-word-converter-open/)), equations like the one above had each `+` tied to the term after it. Word saw one long block with nowhere to break, so the line ran past the right edge of the page. The spacing was tight too, because Word puts no space around a sign it doesn't treat as a sign.
 
 ## What changed
 
@@ -34,7 +34,7 @@ In TeX, a subscript or a power belongs to the single letter or number in front o
 Here is the same paragraph in Word, converted before and after the change:
 
 ![The same paragraph in Word, converted before and after the change. Before: p(x) sits on a line of its own, "= a0+a1x" on the next, and the rest of the sum runs past the right edge of the page with no space around the plus signs. After: the equation starts on one line with normal spacing and continues on a second line that starts with "+ a12 x12", indented under the first.](/assets/img/posts/2026-12-13-long-latex-equation-wraps-in-word/01-long-equation-before-after.webp){: width="720" }
-_A short example document opened in Word 2016. Top: the converter's output before the change. Bottom: the same source today._
+_Top: the converter's output before the change. Bottom: the same source after it._
 
 The change applies to every equation in the file, inline ones included. Equations that already looked right before still look the same.
 
