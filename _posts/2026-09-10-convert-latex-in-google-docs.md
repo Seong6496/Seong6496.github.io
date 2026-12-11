@@ -1,5 +1,5 @@
 ---
-title: "Convert LaTeX to Equations in Google Docs™ With an Add-on"
+title: "How to Use LaTeX in Google Docs™: Type It, Then Convert"
 date: 2026-09-10 09:00:00 +0900
 translations: { en: /blog/en/posts/convert-latex-in-google-docs/, ko: /blog/posts/latexflow-addon-install-first-conversion/ }
 lang: en
@@ -12,7 +12,9 @@ pin: false
 description: "LaTeX you type in Google Docs™ stays plain text. A free add-on converts it to equations: install from the Marketplace, consent, scan, convert, check."
 ---
 
-LaTeX you type into Google Docs™ stays as plain text; Docs does not turn it into equations. An add-on can: this post installs LaTeXFlow, which is free for converting, and turns a first equation from LaTeX into an image.
+To use LaTeX in Google Docs™, type your maths as LaTeX between `$…$` or `$$…$$` and convert it with an add-on. Typed LaTeX stays plain text in Docs; the free LaTeXFlow add-on turns it into equations.
+
+This post installs LaTeXFlow, which is free for converting, and turns a first equation from LaTeX into an image.
 
 You have this in a Google Doc:
 
@@ -142,7 +144,10 @@ And if the maths came out of a chatbot as bare square brackets — `[\frac{1}{2}
 
 ## 9. FAQ
 
-**How do I write LaTeX code in Google Docs?**
+**Can I do LaTeX in Google Docs?**
+Yes, with an add-on. Write the LaTeX in the document between `$…$` or `$$…$$`, then convert it with LaTeXFlow (sections 5 and 6). Without an add-on, Docs keeps it as text, and its own equation box takes only single backslash names such as `rac`.
+
+**How to write LaTeX code in Google Docs?**
 Type it as ordinary text, wrapped in a delimiter: `$…$` for inline maths, `$$…$$` for a display equation. Then scan and convert (sections 5 and 6).
 
 **Does Google Docs™ support LaTeX equations?**
