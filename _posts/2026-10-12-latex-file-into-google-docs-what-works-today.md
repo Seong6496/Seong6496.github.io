@@ -1,5 +1,5 @@
 ---
-title: "LaTeX to Google Docs™: Convert a .tex File, Free or Full"
+title: "LaTeX to Google Docs™ Converter: a .tex File, Free or Full"
 date: 2026-10-12 09:00:00 +0900
 lang: en
 locale: en_US
