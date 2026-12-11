@@ -15,7 +15,7 @@ description: "Convert a LaTeX file to Word online for free: drop the .tex or the
 
 To convert LaTeX to Word online for free, drop your `.tex` file or the project `.zip` on the [.tex to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-to-word-converter-free-online), press **Convert to .docx**, and download the first 3 pages. The full report and those pages cost nothing, and a paper of 3 pages or fewer comes out whole.
 
-The free file is a real Word document, not a sample: the equations are Word equations you can edit, and the numbers and references are Word fields.
+The free file is the converted paper itself: the equations are Word equations you can edit, and the numbers and references are Word fields.
 
 ## 1. Convert a .tex file, step by step
 
