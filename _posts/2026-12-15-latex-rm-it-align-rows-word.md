@@ -28,7 +28,7 @@ W &=& \int_a^b F(x)\, \rm d x \\
 
 You see it in arXiv sources, in older thesis templates and in lecture notes that have been copied forward for years. LaTeX still compiles it, because in TeX every cell of an `eqnarray` or `align` is a group of its own. The `\rm` before `d x` ends at the line break, and the next row starts fresh.
 
-Until last week our [.tex to Word converter](/blog/en/posts/latex-to-word-converter-open/) let the `\rm` run on to the next closing brace instead. In a block like the one above, that swallowed the `\\` and the `&` signs that come after it. Word got the whole block as one long row, with the `&` signs printed as characters and every letter after the `\rm` upright.
+In our .tex to Word converter as it opened ([launch post](/blog/en/posts/latex-to-word-converter-open/)), the `\rm` ran on to the next closing brace instead. In a block like the one above, that swallowed the `\\` and the `&` signs that come after it. Word got the whole block as one long row, with the `&` signs printed as characters and every letter after the `\rm` upright.
 
 ## What changed
 
@@ -37,7 +37,7 @@ The converter now ends an open font switch where TeX ends it: at `&`, at `\\`, a
 Here is the same paragraph in Word, converted before and after the change:
 
 ![The same paragraph in Word, converted before and after the change. Before: one line reading "W = ∫ F(x) dx& = [½kx²]&= k/2 (b² − a²)," with the ampersands printed and k, x, a and b upright. After: three rows aligned at the equals signs, W = ∫ F(x) dx, then = [½kx²] from a to b, then = k/2 (b² − a²), with the letters in italics.](/assets/img/posts/2026-12-15-latex-rm-it-align-rows-word/01-rm-align-before-after.webp){: width="720" }
-_A short example document opened in Word 2016. Top: the converter's output before the change. Bottom: the same source today._
+_Top: the converter's output before the change. Bottom: the same source after it._
 
 The same rule covers the other old switches written the same open way: `\it`, `\bf`, `\sf`, `\tt`, `\cal` and `\color{...}`. It works the same in `eqnarray`, `align*`, `split` and `array`. A row that never had a font switch looks the same as before.
 
