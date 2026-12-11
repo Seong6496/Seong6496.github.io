@@ -1,5 +1,5 @@
 ---
-title: "구글 문서를 LaTeX 수식 입력기로 — 애드온 설치부터 첫 변환까지"
+title: "구글 독스 LaTeX 사용법 — 애드온 설치부터 첫 변환까지"
 date: 2026-09-13 09:00:00 +0900
 translations: { en: /blog/en/posts/convert-latex-in-google-docs/, ko: /blog/posts/latexflow-addon-install-first-conversion/ }
 categories: [LaTeXFlow, 사용법]
@@ -8,6 +8,8 @@ math: true
 pin: false
 description: "구글 문서(Google Docs™)를 LaTeX 수식 입력기로 쓰는 법. Google Docs 안에 LaTeX 가 글자로 적혀 있고, 그걸 수식 모양으로 바꾸고 싶습니다. Marketplace 설치부터 첫 실행 동의 화면, 사이드바 열기, 스캔, 수식 하나 변환까지 순서대로 한 번 따라갑니다."
 ---
+
+구글 독스(Google Docs™)에서 LaTeX 를 쓰려면 수식을 `$…$` 나 `$$…$$` 사이에 LaTeX 로 적고, 무료 애드온 LaTeXFlow 로 변환하면 됩니다. 타자로 적은 LaTeX 는 구글 독스에서 글자로 남고, 애드온이 그것을 수식으로 바꿉니다.
 
 문서에 이렇게 적혀 있습니다.
 
