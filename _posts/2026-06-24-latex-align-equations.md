@@ -1,6 +1,7 @@
 ---
 title: "LaTeX `align` 환경으로 수식 정렬하기 — 등호 기준 정렬과 번호 제어"
 date: 2026-06-24 09:00:00 +0900
+translations: { en: /blog/en/posts/latex-align-equations/, ko: /blog/posts/latex-align-equations/ }
 categories: [LaTeX, 수식]
 tags: [latex, align, 정렬, equation, amsmath, notag, 수식]
 math: true
