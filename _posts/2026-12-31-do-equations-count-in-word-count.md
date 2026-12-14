@@ -42,7 +42,6 @@ Word's **Review → Word Count** on the paragraph:
 |---|---|
 | Equations as Word equations (Insert → Equation) | **38** |
 | Equations left as LaTeX source text | 50 |
-| Text only, equations removed | 34 |
 
 38 is the 34 words of text plus 4: one for each equation. Counted on its own, the `m` is one word, and so is the full `E = ∑ ½ mᵢvᵢ²` line. The length of an equation makes no difference.
 
