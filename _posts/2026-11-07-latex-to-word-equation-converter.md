@@ -70,7 +70,7 @@ The images are not Word equations, so you cannot click into one and edit a subsc
 ## 5. FAQ
 
 **Is this a LaTeX to Word converter for a whole .tex file?**
-No. Scan works on a `.docx` that already has LaTeX in it, and converts the equations. It does not turn a `.tex` file into a Word document.
+No. Scan works on a `.docx` that already has LaTeX in it, and converts the equations. It does not turn a `.tex` file into a Word document. For a whole `.tex` file, see the [.tex to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-to-word-equation-converter) and [what it carries over](/blog/en/posts/latex-to-word-converter-open/).
 
 **Can I get editable Word equations?**
 Not from Scan. It produces images, with the LaTeX kept in the alt text. If you need editable Word equations and have Word 2606 or later, paste the LaTeX into Word, or select it and use **Insert › Equation**, and Word builds the equation.
