@@ -37,6 +37,7 @@ Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. Th
 ## Since launch
 
 - [PDF figures are now placed in the Word file](/blog/en/posts/latex-pdf-figures-in-word/) (11 December)
+- [Long equations now break across lines in Word](/blog/en/posts/long-latex-equation-wraps-in-word/) (13 December)
 
 ## What you get in every Word file
 
