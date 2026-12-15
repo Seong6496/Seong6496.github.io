@@ -38,6 +38,7 @@ Upload the `.zip` of your project folder, or the `.tar.gz` source from arXiv. Th
 
 - [PDF figures are now placed in the Word file](/blog/en/posts/latex-pdf-figures-in-word/) (11 December)
 - [Long equations now break across lines in Word](/blog/en/posts/long-latex-equation-wraps-in-word/) (13 December)
+- [Old `\rm` and `\it` inside align: rows now stay rows in Word](/blog/en/posts/latex-rm-it-align-rows-word/) (15 December)
 
 ## What you get in every Word file
 
