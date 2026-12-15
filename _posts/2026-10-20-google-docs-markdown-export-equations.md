@@ -106,6 +106,14 @@ So Markdown is not a round trip for equations in Docs: what goes out as `$…$` 
 - Download as Markdown for a document with more than one tab.
 - Any interface language or account other than the two tested (English for the main document, Korean for row 2-addon).
 
+## 8. Need equations that export to PDF, Word and LaTeX?
+
+Write the document in Google Docs™ and type each equation as LaTeX between `$…$` or `$$…$$`. The free [LaTeXFlow add-on](https://workspace.google.com/marketplace/app/latexflow/59137436133?flow_type=2&utm_source=blog&utm_medium=post&utm_campaign=google-docs-markdown-export-equations) turns them into equation images with **Scan Document** and **Convert All**. From there:
+
+- **PDF:** File > Download > PDF Document (.pdf).
+- **Word:** File > Download > Microsoft Word (.docx). The equations go into the file as images.
+- **LaTeX:** the add-on's **Export / Import** tab writes a `.tex` file with the equations as LaTeX again ([step by step](/blog/en/posts/latexflow-export-import-walkthrough/)). Export starts with a free preview; the full file needs a license key.
+
 ## Summary
 
 | You have | Use | What you get |

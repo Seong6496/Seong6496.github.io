@@ -153,6 +153,9 @@ With `\\`, but only inside an environment that has rows. In a plain `\[ … \]` 
 **What is the difference between align and aligned?**
 `align` starts its own display and numbers each line; `aligned` is a block used inside a display you already opened, such as `\[ … \]`, `$$ … $$` or `equation`.
 
+**How do I split an equation in LaTeX?**
+Put `split` inside `equation`, mark the alignment point with `&` and end each line but the last with `\\`. The whole block gets one number ([section 3](#3-split-one-equation-one-number)).
+
 **Can Google Docs™ do multi-line equations?**
 Not in its own equation editor. Write the equation as LaTeX with `aligned`, `cases` or `multline*` inside `$$ … $$` and convert it with the free LaTeXFlow add-on (section 8).
 
