@@ -12,7 +12,7 @@ pin: false
 description: "Line up equations at the equals sign with LaTeX align: & before the sign, \\\\ between rows, align* for no numbers, aligned for one number. Several columns, text between rows, numbering one row, and the three errors that stop the build."
 ---
 
-<!-- Sources: .tmp/r326 (2026-12-14). Every picture is pdflatex output from tex/*.tex made by make_figs.py (MiKTeX, amsmath + mathtools); the error messages in section 8 are copied from the .log files of tex/e1..e3. Section 9 picture and steps: 12-05 post (measured 2026-11-24, live LaTeXFlow). -->
+<!-- Sources: .tmp/r326 (2026-12-14). Every picture is pdflatex output from tex/*.tex made by make_figs.py (MiKTeX, amsmath + mathtools); the error messages in section 8 are copied from the .log files of tex/e1..e3. Section 9 picture and steps: 12-05 post (measured 2026-11-24, live LaTeXFlow). Section 10 picture (R332, 2026-12-15): .tmp/r326/conv/align-sample.tex converted on the live converter mathsystem.dev (bundle = main 96f3ef22, R328), Word 2016 ExportAsFixedFormat -> PDF -> pdftoppm 200 dpi -> .tmp/r332/crop.py. -->
 
 To line up equations at the equals sign in LaTeX, put the rows in an `align` environment from the `amsmath` package, write `&` just before each `=`, and end every row except the last with `\\`. Use `align*` when the rows need no numbers, and `aligned` inside `equation` (or inside `\[ … \]`) when the whole block should get a single number.
 
@@ -202,7 +202,15 @@ Then open **Extensions → LatexFlow → Open Equation Panel**, and on the **Sca
 
 The converted block keeps its LaTeX, so **↩ Revert to LaTeX** on the same tab brings the source back for editing. The full walkthrough, including the Tab-key workaround without an add-on, is in [How to Align Equations in Google Docs™](/blog/en/posts/align-equations-in-google-docs/).
 
-## 10. FAQ
+## 10. A .tex paper going to Word
+
+When the paper is written in LaTeX and has to be sent as a Word file, drop the `.tex` (or the project `.zip`) into the [LaTeX to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-align-equations). The `align` rows stay lined up at `=` with their numbers at the right margin, and each `\eqref` is a Word cross-reference to the right number:
+
+![A short .tex example opened in Word 2016 after conversion. Inside a red box: (a+b)² = (a+b)(a+b), then = a² + ab + ba + b² numbered (1), then = a² + 2ab + b². numbered (2), with the three equals signs in one column. Below: "The middle step (1) only collects terms; (2) is the result." and the aligned system x + y = 5, 2x − y = 4 with one number (3)](/assets/img/posts/2026-12-29/10-converter-align-word.png){: width="720" }
+
+The equations are Word equations you can edit, and the report and the first 3 pages are free.
+
+## 11. FAQ
 
 ### How do I align equations in LaTeX?
 
@@ -231,3 +239,4 @@ An `&` is outside an aligning environment, usually rows copied into `equation` o
 3. `&&` for another column or a note, `\intertext` for a sentence between rows.
 4. No empty lines inside, and no `align` inside `$$` or `\[ … \]`; use `aligned` there.
 5. In Google Docs™, type `$$\begin{aligned} … \end{aligned}$$` and convert it with [LaTeXFlow](https://workspace.google.com/marketplace/app/latexflow/59137436133?flow_type=2&utm_source=blog&utm_medium=post&utm_campaign=latex-align-equations): Scan and Convert All are free.
+6. A `.tex` paper going to Word: the [LaTeX to Word converter](/latexflow/tex-to-docx/?utm_source=blog&utm_medium=post&utm_campaign=latex-align-equations) keeps `align` rows lined up at `=` with their numbers.
