@@ -13,6 +13,14 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-XX
+
+### Word → LaTeX
+
+- **Word citations become LaTeX citations (beta).** Citations inserted with Word's **References › Insert Citation** become natbib `\citep` commands, and the .zip has a `references.bib` with their sources. Word's reference list becomes `\bibliography{references}`, so BibTeX builds it again. Overleaf compiles it as it is.
+
+---
+
 ## 2026-12-21
 
 ### LaTeX → Word
