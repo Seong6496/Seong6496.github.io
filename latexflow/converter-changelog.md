@@ -13,7 +13,7 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
-## 2026-12-XX
+## 2026-12-21
 
 ### Word → LaTeX
 
