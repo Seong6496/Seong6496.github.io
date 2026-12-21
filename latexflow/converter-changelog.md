@@ -13,6 +13,29 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-XX
+
+### LaTeX → Word
+
+- `\zcref` and `\zcpageref` (zref-clever) become Word cross-references.
+- Macros built with TeX tests, such as `\if … \else … \fi` and `\newif` switches for revision marks, now print the branch LaTeX prints, not dark red source.
+- Package warning and message commands inside macros no longer print anything.
+
+### Word → LaTeX
+
+- More .tex files compile as downloaded. This covers four cases:
+  - math with a symbol such as `\neq` in a heading;
+  - revision macros that use `\else`;
+  - the author's own shortcuts such as `\R`;
+  - `\texorpdfstring` in a document without hyperref.
+
+### Both directions
+
+- The free result says how many equations and cross-references are in the locked pages.
+- The numbers under Word → LaTeX come from a newer set of papers, and the notes under both sets of numbers say exactly which papers.
+
+---
+
 ## 2026-12-17
 
 ### Word → LaTeX
