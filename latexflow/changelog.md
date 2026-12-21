@@ -1,12 +1,36 @@
 ---
 layout: latexflow-doc
-title: What's new
+title: What's new — add-on
 permalink: /latexflow/changelog/
 description: Release notes for the LaTeXFlow add-on for Google Docs — what changed in each version.
 ---
 
 Changes to the **LaTeXFlow add-on for Google Docs™**, newest first. How to use the add-on is
 in the [Guide](/latexflow/guide/).
+
+The web converter (LaTeX ⇄ Word) has its own page: [What's new — converter](/latexflow/converter-changelog/).
+
+---
+
+## Version 22
+
+Released 2026-12-16.
+
+<!-- Apps Script version 22 = main 3c391727 (R320 + R329 + R329b + R336/R336b shared emitter). -->
+
+### Scan
+
+- **Display equations over several lines.** A `$$ … $$` or `\[ … \]` equation written over several paragraphs, such as an `align` pasted from a chatbot, is found as one equation and becomes one image. Revert puts the lines back as they were.
+- A lone `$$`, a `$$` in the middle of a sentence, and `$…$` inside `\text{…}` no longer throw off where an equation starts and ends.
+- Scanning again no longer turns an equation with a `\label` into a "multiply defined" error.
+- `\hcancel` now renders, and `\cancelto` now shows correctly in the preview.
+
+### Export
+
+- Footnotes inside table cells now print their text.
+- A footnote in a heading no longer stops the .tex from compiling.
+- Link addresses that contain `&`, `\`, `{` or `}` are written so that LaTeX reads them correctly.
+- `\hcancel` loads the cancel package, and the .tex also compiles on TeX installations whose cancel package is older.
 
 ---
 

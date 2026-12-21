@@ -1,0 +1,106 @@
+---
+layout: latexflow-doc
+title: What's new — converter
+permalink: /latexflow/converter-changelog/
+description: Release notes for the LaTeXFlow web converter (LaTeX ⇄ Word) — what changed in each update, newest first.
+---
+
+<!-- R359: /latexflow/converter-changelog/ and not under /latexflow/tex-to-docx/: the blog deploy
+     (tools/add-web-tools.sh) deletes and replaces latexflow/tex-to-docx/ with the web build, so a page there would be lost. -->
+
+Changes to the **LaTeXFlow web converter** ([LaTeX ⇄ Word](/latexflow/tex-to-docx/)), newest first. Changes
+to the add-on for Google Docs™ are on its own page: [What's new — add-on](/latexflow/changelog/).
+
+---
+
+## 2026-12-17
+
+### Word → LaTeX
+
+- A gallery shows Word → LaTeX results on the page, in five tabs.
+- The progress steps follow the actual work: reading the document, equations, tables and figures, writing main.tex.
+- When the .tex loads hyperref, links are no longer drawn in coloured boxes.
+- LaTeX typed into the Word document converts more cleanly:
+  - A `[` right after a command, such as `\includegraphics[width=…]` or `\left[`, no longer starts an equation.
+  - Subscripts and superscripts such as `_\mathrm{h}` get braces, so the .tex compiles.
+  - Commands the converter does not know get a fallback definition, so the .tex still compiles, and the report lists them.
+
+---
+
+## 2026-12-16
+
+- **Word → LaTeX (beta).** Drop a .docx and get a .tex file. Word equations become LaTeX with their numbers, and tables, figures, captions and cross-references carry over. A report shows what was kept, what changed and what needs you. The full report and the first 3 pages are free.
+- Two buttons at the top choose the direction: **LaTeX → Word** or **Word → LaTeX**. One pass or subscription unlocks both.
+
+---
+
+## 2026-12-15
+
+### LaTeX → Word
+
+- `\cancel`, `\bcancel`, `\xcancel`, `\hcancel` and `\cancelto` draw their strike lines in Word equations.
+- `\symbf` and `\symbfit` give bold math, and `\ang` gives degrees, such as 30°.
+- `Verbatim` blocks and `\Verb` become code. `tcblisting` boxes become code blocks with their title, and pandoc's highlighted code blocks keep their text.
+- `\authornote` and `\correspondingauthor` become footnotes. ACM `CCSXML` blocks are no longer printed, and every department in an affiliation is kept.
+- `\pdfbookmark`, `\hyperlink` and `\hypertarget` print only their text.
+- `\orcidlink`, `\Needspace`, `\onecolumngrid`, `\twocolumngrid` and `\captionsetup` no longer leave text behind, and neither does `\xspace` in an equation.
+- The report's count of commands left in dark red counts each command once, not the commands inside its arguments.
+
+---
+
+## 2026-12-14
+
+### LaTeX → Word
+
+- **`align` rows line up at the `=` sign in Word.** `gather` rows are centred across the page.
+- A row is split only at its own `&`, so `cases` and matrices inside an `align` stay whole, and `\&` stays an ampersand.
+
+---
+
+## 2026-12-09
+
+### LaTeX → Word
+
+- **Long equations break across lines in Word,** before a `+` sign.
+- In `align`, `split` and `eqnarray`, an old font switch such as `\rm` or `\it` no longer swallows the row breaks, and `&` no longer shows up as a character.
+- In `\exp\Big( … \int … \Big)`, the integral no longer takes the closing bracket.
+
+---
+
+## 2026-12-07
+
+- The converter loads faster: the page downloads about a third of the code it did before.
+
+---
+
+## 2026-12-05
+
+- Prices are on the page, before you upload, and the footer links the refund policy.
+
+---
+
+## 2026-12-03
+
+### LaTeX → Word
+
+- **PDF figures are placed in the Word file.** Figures included as .pdf are drawn in your browser and placed where `\includegraphics` puts them, with their caption and number. A button skips the remaining figures if you do not want to wait.
+
+---
+
+## 2026-12-02
+
+- For Overleaf users: a link under the upload box shows how to download the project as a .zip.
+
+---
+
+## 2026-12-01
+
+The converter opened: **LaTeX → Word.**
+
+- Drop a .tex file or the whole project as a .zip, and get an editable .docx.
+- Equations become Word equations. Section, equation, theorem, figure and table numbers and every `\ref` and `\eqref` are Word fields.
+- Citations and a numbered reference list come from your .bib, .bbl or `thebibliography`.
+- PNG and JPG figures are placed, and `\input` files are read in place.
+- A report lists what needs you, what was changed and what was kept, each with the line number in your source.
+- The full report and the first 3 pages are free.
+- If a file will not convert, the message gives an address to email the file to.
