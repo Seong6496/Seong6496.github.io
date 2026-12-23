@@ -13,6 +13,21 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-XX
+
+### LaTeX → Word
+
+- **Running heads and feet become Word headers and footers.** Page numbers, the running title and authors, a journal or preprint line, and a report number at the top of page 1 stand where the PDF has them. The first page and odd and even pages differ where the class makes them differ.
+- **The title area follows the PDF.** Title, authors, affiliations, abstract and keywords come out in the order and form of the class, for the common journal and conference classes.
+- **Algorithms are laid out as in the PDF**: line numbers, indents for nested blocks, `Require` and `Ensure` lines, comments on the right, and the rules above and below.
+- **Far less LaTeX source in the Word file.** Many more commands, tables and environments now become what the PDF prints.
+
+### Word → LaTeX
+
+- Page headers and footers of the Word file are written to the .tex as fancyhdr commands.
+
+---
+
 ## 2026-12-21
 
 ### Word → LaTeX
