@@ -13,6 +13,16 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-XX
+
+### LaTeX → Word
+
+- **Commands come out as the PDF prints them, not as source.** This covers commands from packages and commands a paper defines itself, in the text and inside formulas: symbols and accents, delimiters, units, chemical formulas, and macros built with TeX tests.
+- **Centred lines in figures and tables stay centred.** A line of text or a formula under `\centering` in a figure or table, and a `\centerline`, are centred in Word too.
+- **Braces over and under text stay in one row.** A row of `\overbrace` and `\underbrace` groups with their labels becomes one Word equation, as in the PDF.
+
+---
+
 ## 2026-12-23
 
 ### LaTeX → Word
