@@ -13,6 +13,18 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-XX
+
+### LaTeX → Word
+
+- **Running heads and feet keep their italic and bold.** Text set in italic, bold or small capitals in a header or footer, and its size, come out as in the PDF.
+- **Math spacing and table row height follow the PDF.** A space set with `\mspace` in a formula keeps its width, and a table with a larger `\arraystretch` gets its taller rows.
+- **Every author is kept in JHEP-style author lists**, with all affiliations and the e-mail line.
+- **References are spaced as in the PDF.** Words on the two sides of a forced line break stay apart, and volume, issue and page numbers stay together.
+- **More package commands become what the PDF prints**: acronyms (long form at first use, short form after), matrices of the `physics` package, and paired delimiters declared in the preamble.
+
+---
+
 ## 2026-12-24
 
 ### LaTeX → Word
