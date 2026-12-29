@@ -13,6 +13,19 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-XX
+
+### LaTeX → Word
+
+- **TikZ pictures are drawn in the Word file.** Diagrams, trees, graphs and plots made with TikZ now stand in the Word file where they stand in the paper, as Word drawings. Their labels are Word text and equations, so you can edit them.
+- **You can see which pictures to check.** A picture that could only be drawn in part is marked "[TikZ picture]" next to it and listed in the report, so you can compare it with your PDF. A picture that cannot be drawn keeps its box, caption and number, as before.
+- **Table colours come through.** Shaded cells, rows and columns, and alternating row colours, are shaded in Word as in the PDF.
+- **A table cell that holds only a formula follows its column**: left, centred or right, as in the PDF.
+- **Tables that use the paper's own column types keep their columns**, with no empty columns added.
+- **Invisible spacers stay invisible.** Text inside `\phantom` no longer prints in Word equations; only its space is kept.
+
+---
+
 ## 2026-12-28
 
 ### LaTeX → Word
