@@ -13,6 +13,17 @@ to the add-on for Google Docs™ are on its own page: [What's new — add-on](/l
 
 ---
 
+## 2026-12-31
+
+### LaTeX → Word
+
+- **Citations come out in the paper's own style.** When the reference list is built from your `.bib`, a paper that cites by author and year now has "(Smith, 2020)" and "Smith (2020)" in the Word file, and a paper with letter labels has "[Smi20]". Before, these came out as numbers.
+- **The reference style starts at "Same as the paper".** For a `.tex` + `.bib` upload, the Reference style option follows the paper unless you pick Numeric, Author–year or Alpha yourself.
+- **Brackets and separators follow the paper**: round or square brackets, a comma or a semicolon between works. This holds for a paper that brings its own reference list too.
+- **Very long reference entries are kept.** An entry with a very long author list is no longer left out, so the numbers after it stay right.
+
+---
+
 ## 2026-12-29
 
 ### LaTeX → Word
