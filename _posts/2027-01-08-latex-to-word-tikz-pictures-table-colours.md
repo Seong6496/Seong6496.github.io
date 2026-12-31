@@ -1,5 +1,5 @@
 ---
-title: "LaTeX to Word Free: TikZ Pictures and Table Colours, Before and After"
+title: "LaTeX to Word: New — TikZ Pictures and Table Colours"
 date: 2027-01-08 09:00:00 +0900
 lang: en
 locale: en_US
@@ -8,7 +8,7 @@ categories: [LaTeXFlow, Guide]
 tags: [latex, word, docx, tex-to-docx, latex-to-word, free, tikz, tables]
 math: false
 pin: false
-description: "Convert LaTeX to Word, free for the first 3 pages, and your TikZ diagrams, trees and plots arrive as Word drawings you can edit, and shaded tables keep their colours. Before-and-after pictures from five published papers, and how to check your own."
+description: "Convert LaTeX to Word and your TikZ diagrams, trees and plots arrive as Word drawings you can edit, and shaded tables keep their colours. Before-and-after pictures from five published papers, and how to check your own."
 ---
 
 <!-- R374 (web). Series "since 12-01", post 7. Target keyword: "latex to word free" (10-28 keyword list). Pictures, all CC BY 4.0: arXiv:2209.00271, 2611.39064, 2612.13388, 2611.31265, 2611.35092. -->
